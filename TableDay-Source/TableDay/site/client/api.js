@@ -3,13 +3,25 @@ const ROUNDS=600000
 let pdfTools
 const loadReceiptPdf=()=>pdfTools
 async function loadPdfTools(){pdfTools??=(await import('/pdf.js')).default()}
+// Only known reads get a deadline. Never automatically resend a mutation.
+const readDeadline=12000
+const boundedRead=(path,body)=>['auth/status','auth/invite','auth/salt'].includes(path)||path==='club'&&['load','history'].includes(body.type)
 async function post(path,body={}){
-  let res
-  try{res=await fetch('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})}
-  catch{throw Error('連線中斷，請確認網路後再試。')}
-  const data=await res.json().catch(()=>({}))
-  if(!res.ok)throw Object.assign(Error(data.error||'系統暫時無法處理，請稍後再試。'),{status:res.status})
-  return data
+  const controller=boundedRead(path,body)&&typeof AbortController==='function'?new AbortController():null
+  const timer=controller?setTimeout(()=>controller.abort(),readDeadline):null
+  try{
+    let res,data
+    try{
+      res=await fetch('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),...(controller?{signal:controller.signal}:{})})
+      data=await res.json()
+    }catch(error){
+      if(controller?.signal.aborted)throw Error('讀取逾時，請確認網路後再試。')
+      if(res&&!res.ok)throw Object.assign(Error('系統暫時無法處理，請稍後再試。'),{status:res.status})
+      throw Error(boundedRead(path,body)?'連線中斷，請確認網路後再試。':'連線中斷，操作結果尚未確認。請先重新讀取資料核對是否成功，勿重複送出。')
+    }
+    if(!res.ok)throw Object.assign(Error(data.error||'系統暫時無法處理，請稍後再試。'),{status:res.status})
+    return data
+  }finally{if(controller)clearTimeout(timer)}
 }
 const bytesHex=b=>Array.from(new Uint8Array(b),x=>x.toString(16).padStart(2,'0')).join('')
 // The password never leaves the browser. Only this slow, salted result is sent.

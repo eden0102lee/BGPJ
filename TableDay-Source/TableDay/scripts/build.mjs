@@ -27,10 +27,11 @@ function loadReceiptPdf(){
   return receiptPDF=globalThis.pdfjsLib
 }`
 const shared=read('receipt.js')+'\n'+read('core.js')
-const extra=read('client/art.js')+'\n'+read('client/app.js')
+const extra=read('client/art.js')+'\n'+read('client/report.js')+'\n'+read('client/app.js')
 const base=read('client/index.html').replace('/*STYLE*/',()=>read('client/style.css'))
 const esc=s=>s.replace(/<\/script/gi,'<\\/script')
-const offline=base.replace('/*APP*/',()=>esc('const OFFLINE=true,HOSTED=false;\n'+pdf+'\n'+shared+'\n'+extra))
+const version=JSON.parse(read('package.json')).version
+const offline=base.replace('/*APP*/',()=>esc('const OFFLINE=true,HOSTED=false;\nconst APP_VERSION='+JSON.stringify(version)+';\n'+pdf+'\n'+shared+'\n'+extra))
 write('dist/tableday.html',offline.replace('</body>','<!--\n'+read('vendor/LICENSE').replaceAll('--','—')+'\n--></body>'))
 write('TableDay.html',read('dist/tableday.html'))
 const shell=base.replace('/*APP*/',()=>esc('const OFFLINE=false,HOSTED=false;\n'+shared+'\n'+extra)).replace('<!--SCRIPT-->','')
@@ -44,7 +45,7 @@ const page=p=>write('dist/site/public/'+p,read('site/client/'+p))
 for(const p of ['index.html','admin.html','_headers'])page(p)
 write('dist/site/public/site.css',read('client/style.css')+'\n'+read('site/client/site.css'))
 const front='const OFFLINE=false,HOSTED=true;\n'+shared+'\n'+read('client/art.js')+'\n'+read('site/client/api.js')+'\n'
-write('dist/site/public/app.js',front+read('site/client/auth.js')+'\n'+read('client/app.js'))
+write('dist/site/public/app.js',front+read('site/client/auth.js')+'\n'+read('client/report.js')+'\n'+read('client/app.js'))
 write('dist/site/public/admin.js',front+read('site/client/admin.js'))
 write('dist/site/public/pdf.js',pdf+'\nexport default loadReceiptPdf')
 write('dist/site/public/pdf-license.txt',read('vendor/LICENSE'))
