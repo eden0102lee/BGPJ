@@ -58,3 +58,13 @@ CREATE INDEX IF NOT EXISTS audit_at ON audit(at);
 CREATE TABLE IF NOT EXISTS line_reminder_deliveries(recipient TEXT PRIMARY KEY,member_hash TEXT NOT NULL,retry_key TEXT NOT NULL,fingerprint TEXT NOT NULL,
   started INTEGER NOT NULL,attempted INTEGER NOT NULL,status TEXT NOT NULL CHECK(status IN ('sending','retry','accepted','rejected')),lease TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS line_reminder_member ON line_reminder_deliveries(member_hash,attempted);
+
+-- LINE webhook delivery receipts: operational only, not part of ledger exports.
+-- Payload contains only the prepared reply, never either LINE token or raw incoming text.
+CREATE TABLE IF NOT EXISTS line_webhook_receipts(event_id TEXT PRIMARY KEY,source_hash TEXT NOT NULL,actor_id TEXT,
+  occurred INTEGER NOT NULL,created INTEGER NOT NULL,expires INTEGER NOT NULL,updated INTEGER NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('pending','sending','accepted','unknown','rejected','expired','cancelled','legacy')),
+  payload TEXT,attempts INTEGER NOT NULL DEFAULT 0,lease TEXT,lease_until INTEGER NOT NULL DEFAULT 0,http INTEGER,request_id TEXT);
+CREATE INDEX IF NOT EXISTS line_webhook_reply_expiry ON line_webhook_receipts(expires) WHERE payload IS NOT NULL;
+CREATE INDEX IF NOT EXISTS line_webhook_pending_actor ON line_webhook_receipts(actor_id) WHERE payload IS NOT NULL;
+CREATE INDEX IF NOT EXISTS line_webhook_receipt_age ON line_webhook_receipts(occurred);
