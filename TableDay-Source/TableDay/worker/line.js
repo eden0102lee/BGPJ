@@ -136,7 +136,7 @@ async function handleLine(evt,env,receivedAt=Date.now()){
     if(access.known||access.valid||allowed){
       if(!display&&(!access.known||/^(?:報名|參加|\+1|開團|新增活動|更新名稱|加入)/.test(command)))display=await fetchProfile(env,id)
       if(!display&&!access.known)answer='請先加官方帳號好友並同意提供 LINE 名稱，再傳送一次邀請指令。'
-    }else answer='這是信義桌遊小屋的私訊助手。請向屋主取得「加入」邀請指令，私訊傳送一次即可。'
+    }else answer='這是信義桌遊小屋的私訊助手。已有會員帳號：請先登入網站，在「我的空間」連結 LINE，保留原有報名與帳單。首次加入：請向屋主取得「加入」邀請指令，私訊傳送一次即可。'+(env.WEB_HOME_URL?'\n網站：'+env.WEB_HOME_URL:'')
   }
   // Hosted Workers parse receipt PDFs in the browser; self-hosted Node still imports private LINE attachments.
   const receiptHelp=env.PDF_ON_WEB?'請登入網站的「外送分帳」匯入 5 MB 以內的 Uber Eats PDF 電子明細（LINE 私訊不支援直接匯入）。'+(env.WEB_RECEIPT_URL?'\n'+env.WEB_RECEIPT_URL:''):undefined
@@ -165,7 +165,7 @@ async function handleLine(evt,env,receivedAt=Date.now()){
       }else if(!out&&/^分帳(?:\s|$)/.test(command)){
         const d=command.split(/\s+/)[1]||D.day()
         out=s.orders.filter(o=>o.date===d&&(host||o.creator===D.actor(s,user)?.id)).map(D.bill).join('\n\n')||'這天尚無外送單。'
-      }else if(!out){out=D.bot(s,command,user,'',host,receiptHelp);done=true}
+      }else if(!out){out=D.bot(s,command,user,'',host,receiptHelp,{home:env.WEB_HOME_URL,bills:env.WEB_BILLS_URL});done=true}
     }catch(e){out=e.message}
     if(host||D.actor(s,user))buttons=D.quick(s,user,host,command)
     s.seen.push(fingerprint);s.seen=s.seen.slice(-800)
