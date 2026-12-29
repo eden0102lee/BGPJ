@@ -581,6 +581,13 @@ function tableDay(){
     }
     if(a.type==='attend'||a.type==='leave'){
       const e=eventBy(s,a.code),p=e.people.find(x=>x.user===user)
+      // The optional snapshot belongs to the form that was opened, not a later
+      // refresh. Compare it to the current seat inside the existing transaction.
+      // Old clients and LINE actions omit it and retain their existing behavior.
+      if(a.type==='attend'&&Object.hasOwn(a,'attendanceBaseline')){
+        const b=a.attendanceBaseline
+        if(!p||!b||b.id!==p.id||b.extra!==(p.extra||0)||b.arrival!==(p.arrival||'')||b.departure!==(p.departure||'')||b.memo!==(p.memo||''))fail('報名資料已在其他裝置更新，請重新開啟活動確認最新資料。')
+      }
       if(!p)fail('你沒有報名這一場。')
       if(status(e)==='已結束')fail('活動已結束，請洽屋主。')
       if(a.type==='attend'){
