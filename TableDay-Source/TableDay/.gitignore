@@ -1,0 +1,11 @@
+dist/
+site.tar.gz
+node_modules/
+.sites-runtime/
+.env*
+!.env.example
+.dev.vars*
+.data/
+*.log
+*.sqlite*
+.wrangler/

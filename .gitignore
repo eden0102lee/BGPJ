@@ -1,0 +1,33 @@
+# 相依套件
+node_modules/
+
+# 建置產物（TableDay.html 是可直接開啟的單機版，刻意保留追蹤）
+dist/
+.sites-runtime/
+.wrangler/
+site.tar.gz
+
+# 機密：只允許提交不含值的範例檔
+.env*
+!.env.example
+.dev.vars*
+*.pem
+*.key
+*.p12
+*.pfx
+
+# 執行資料：帳本含會員、LINE 識別碼與付款紀錄
+.data/
+*.sqlite*
+*.log
+
+# Uber Eats 收據可能含姓名與地址
+*.pdf
+
+# 系統與編輯器
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+.claude/settings.local.json

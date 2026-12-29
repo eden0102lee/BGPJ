@@ -1,0 +1,512 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import vm from 'node:vm'
+import {webcrypto,createHmac} from 'node:crypto'
+import {tableDay} from '../dist/test-lib.mjs'
+import app from '../dist/server/index.js'
+if(!globalThis.crypto)globalThis.crypto=webcrypto
+const c=tableDay(),R=c.R
+const text=`2026 年 12 月 27 日
+下午 6:21
+小宇，感謝您的訂單
+以下是您在巷口牛肉麵訂購的電子明細。
+總計 $1,024.00
+$45.00
+已使用 Uber One 優惠和其他獎勵
+小宇 (您)
+1 雙料冠軍麵 (牛肉+牛肚) $370.00
+要蔥, 細麵
+阿哲
+1 招牌原汁牛肉麵 $310.00
+要蔥, 粗麵
+米米
+1 招牌原汁牛肉麵 $310.00
+要蔥, 粗麵
+餐點小計金額 $990.00
+外送費 $10.00
+服務費 $69.00
+外送費優惠 -$10.00
+會員獎勵 -$35.00
+款項
+本段不應進入訂單
+訂單詳細資訊
+詳細地址`
+test('receipt totals and deductions, ignore promo summary and payment info',()=>{
+ const o=R.parse(text),s=c.fresh()
+ assert.equal(o.clock,'18:21');assert.equal(o.total,102400);assert.equal(o.subtotal,99000)
+ assert.equal(o.date,'2026-12-27');assert.equal(o.fees.length,4)
+ assert.deepEqual(R.split(o).map(x=>x.amount),[38200,32100,32100])
+ assert.deepEqual(R.split(o,'ratio').map(x=>x.amount),[38300,32100,32000])
+ assert.ok(!JSON.stringify(o).includes('地址'))
+ c.addOrder(s,o)
+ assert.throws(()=>c.addOrder(s,o),/重複/)
+ assert.throws(()=>R.parse(text.replace('69.00','59.00')),/不符/)
+ assert.throws(()=>R.parse(text.replace('370.00','369.00')),/不符/)
+ assert.throws(()=>R.parse('PDF'),/電子明細/)
+})
+test('multiple items for one person and negative charges',()=>{
+ const o=R.parse(text.replace('要蔥, 細麵\n阿哲','要蔥, 細麵').replace('$1,024.00','$934.00').replace('$69.00','$9.00').replace('-$35.00','-$65.00'))
+ assert.deepEqual(R.split(o).map(r=>r.amount),[65200,28200])
+})
+test('allocation preserves every cent for different order sizes and discounts',()=>{
+ for(let n=1;n<=15;n++)for(let k=0;k<42;k++){
+ const items=Array.from({length:n},(_,j)=>({amount:15+((j+k*53)*1001)%20213,name:String(j)}))
+ const sub=items.reduce((v,i)=>v+i.amount,0)
+ for(const total of [0,sub-1,sub+1,Math.round(.47*sub),sub+8800])for(const method of ['equal','ratio']){
+ const r=R.split({items,total},method)
+ assert.ok(r.every(t=>t.amount>=0));assert.equal(r.reduce((v,x)=>v+x.amount,0),total)
+ }
+ }
+})
+const event={title:'週末測試',cap:1,fee:10000,place:'A 桌',date:c.plus(c.day(),1),start:'14:00',end:'18:00',art:1}
+test('calendar prevents overlaps, allows adjacent sessions but rejects other tables, checks fees and cancellation',()=>{
+ const s=c.fresh()
+ assert.equal(c.apply(s,{type:'save',event}),'101')
+ assert.throws(()=>c.apply(s,{type:'save',event}),/重疊/)
+ assert.throws(()=>c.apply(s,{type:'save',event:{...event,place:'B 桌'}}),/重疊/)
+ c.apply(s,{type:'save',event:{...event,start:'18:00',end:'19:00'}})
+ assert.match(c.bot(s,'時段 明天','a'),/信義桌遊小屋/)
+ c.bot(s,'參加 101','a','小雨')
+ assert.throws(()=>c.bot(s,'參加 101','b','阿晴'),/額滿/)
+ assert.throws(()=>c.bot(s,'取消 101','b'),/沒有報名/)
+ c.bot(s,'取消 101','a')
+ c.apply(s,{type:'add',code:'101',name:'甲'})
+ const person=s.events[0].people[0].id
+ assert.throws(()=>c.apply(s,{type:'pay',person,code:'101',state:'paid'},'guest',false),/權限/)
+ c.apply(s,{type:'pay',person,code:'101',state:'paid'})
+ assert.throws(()=>c.apply(s,{type:'remove',code:'101',person}),/退款/)
+ assert.equal(c.view(s,'guest',false).events[0].people[0].name,undefined)
+})
+test('receipt paid lock protects amounts',()=>{
+ const s=c.fresh(),o=c.addOrder(s,R.parse(text))
+ c.apply(s,{type:'foodPaid',orderId:o.id,name:'小宇',on:true})
+ assert.throws(()=>c.apply(s,{type:'method',orderId:o.id,method:'ratio'}),/收款/)
+ assert.equal(c.shares(o)[0].paid,true)
+})
+function mockDB(){
+ let row
+ return {prepare(){return {first:async()=>row,bind(data,rev=0){return {async run(){if((row?.revision||0)!==rev)return {meta:{changes:0}};row={data,revision:rev+1};return {meta:{changes:1}}}}}}}}
+}
+const url='https://test.invalid'
+const call=async(env,action,user,invite='',host=false)=>{
+ const req=new Request(url+'/api/club',{method:'POST',headers:{'x-table-user':user,'x-invite':invite,'x-admin':host?env.ADMIN_KEY:''},body:JSON.stringify(action)})
+ const r=await app.fetch(req,env);return {status:r.status,data:await r.json()}
+}
+test('invite isolation, simultaneous last-seat bookings, invalidation',async()=>{
+ const env={DB:mockDB(),ADMIN_KEY:c.uid()},owner=c.uid(),u=c.uid(),v=c.uid()
+ const {data}=await call(env,{type:'save',event},owner,'',true)
+ assert.equal((await call(env,{type:'load'},u)).status,403)
+ assert.equal((await call(env,{type:'save',event},u,data.invite)).status,400)
+ const results=await Promise.all([u,v].map((p,i)=>call(env,{type:'join',name:'測試'+i,code:'101'},p,data.invite)))
+ assert.deepEqual(results.map(x=>x.status).sort(),[200,400])
+ const s=(await call(env,{type:'load'},owner,'',true)).data
+ assert.equal(s.events[0].people.length,1)
+ const guest=await call(env,{type:'load'},c.uid(),data.invite)
+ assert.equal(guest.data.invite,'');assert.deepEqual(guest.data.orders,[]);assert.deepEqual(guest.data.events[0].people,[{}])
+ await call(env,{type:'invite'},owner,'',true)
+ assert.equal((await call(env,{type:'load'},u,data.invite)).status,403)
+})
+async function receive(env,evt,valid=true){
+ const body=JSON.stringify({events:evt?[evt]:[]})
+ const sig=createHmac('sha256',env.LINE_CHANNEL_SECRET).update(body).digest('base64')
+ const req=new Request(url+'/api/line/webhook',{method:'POST',headers:{'x-line-signature':valid?sig:'invalid'},body})
+ return app.fetch(req,env)
+}
+function lineEnv(){
+ const sent=[]
+ const env={DB:mockDB(),ADMIN_KEY:c.uid(),LINE_CHANNEL_SECRET:c.uid(),LINE_CHANNEL_ACCESS_TOKEN:c.uid(),LINE_ADMIN_USER_ID:'owner',LINE_GROUP_ID:'group',lineFetch:async(u,o)=>{
+ if(u.includes('/member/')||u.includes('/profile/')){
+  const userId=u.split('/').pop()
+  return userId==='other'?new Response('{}',{status:404}):new Response(JSON.stringify({userId,displayName:'阿翔'}))
+ }
+ if(u.endsWith('/content'))return new Response(fs.readFileSync(process.env.TEST_RECEIPT))
+ sent.push(JSON.parse(o.body).messages[0].text);return new Response('{}')
+ }}
+ return {env,sent}
+}
+test('signed LINE private messages, silent groups, profile lookup and postback idempotency',async()=>{
+ const {env,sent}=lineEnv()
+ await call(env,{type:'save',event},c.uid(),'',true)
+ let evt={type:'message',source:{type:'group',groupId:'group',userId:'guest'},message:{type:'text',id:'m1',text:'報名 101 阿翔'},webhookEventId:'abc',replyToken:'reply'}
+ assert.equal((await receive(env,null)).status,200)
+ assert.equal((await receive(env,evt,false)).status,401)
+ assert.equal((await receive(env,{...evt,source:{...evt.source,groupId:'other'}})).status,200)
+ assert.equal(sent.length,0)
+ await receive(env,evt)
+ assert.equal(sent.length,0)
+ const pm={...evt,type:'postback',source:{type:'user',userId:'guest'},postback:{data:'參加 101'}}
+ await receive(env,pm);await receive(env,pm)
+ assert.equal(sent.length,1);assert.match(sent[0],/阿翔/)
+ await receive(env,{...evt,source:pm.source,webhookEventId:'new',message:{type:'text',text:'帳單'}})
+ assert.match(sent[1],/入場費/)
+})
+if(process.env.TEST_RECEIPT)test('binary PDF in private LINE message, PDF API, privacy and deduplication',async()=>{
+ const {env,sent}=lineEnv()
+ const evt={type:'message',source:{type:'user',userId:'owner'},message:{type:'file',id:'m2',fileName:'receipt.pdf',fileSize:32100},webhookEventId:'abc2',replyToken:'reply'}
+ await receive(env,{...evt,webhookEventId:'abc-other',source:{type:'user',userId:'other'}})
+ assert.match(sent.pop(),/邀請指令/)
+ await receive(env,evt);await receive(env,{...evt,webhookEventId:'abc3'})
+ assert.match(sent[0],/382/);assert.match(sent[1],/重複/)
+ const result=await call(env,{type:'load'},c.uid(),'',true)
+ assert.equal(result.data.orders.length,1);assert.equal(result.data.orders[0].total,102400)
+ assert.ok(!JSON.stringify(result).includes('付款資料'))
+ const res=await app.fetch(new Request(url+'/api/pdf',{method:'POST',headers:{'x-table-user':c.uid(),'x-admin':env.ADMIN_KEY},body:fs.readFileSync(process.env.TEST_RECEIPT)}),env)
+ assert.equal((await res.json()).order.total,102400)
+})
+test('standalone single-file UI templates and simulated chat',async()=>{
+ const html=fs.readFileSync('dist/tableday.html','utf8')
+ const content=html.match(/<script type="module">([\s\S]*?)<\/script>/)[1]
+ const nodes=new Map(),values=new Map()
+ const querySelector=k=>{if(!nodes.has(k))nodes.set(k,{value:'',innerHTML:'',classList:{add(){},remove(){}},dataset:{},focus(){},querySelector,scrollIntoView(){}});return nodes.get(k)}
+ const storage={getItem:k=>values.get(k)??null,setItem:(k,v)=>values.set(k,v)}
+ const ctx=vm.createContext({console,URL,URLSearchParams,TextDecoder,TextEncoder,location:{hash:''},crypto:webcrypto,window:{addEventListener(){}},document:{querySelector,addEventListener(){},body:querySelector('body')},localStorage:storage,sessionStorage:storage,structuredClone,scrollTo(){},clearTimeout(){},setTimeout(){},setInterval(){}})
+ vm.runInContext(content,ctx)
+ const exec=s=>vm.runInContext(s,ctx)
+ assert.match(querySelector('#root').innerHTML,/今天有/)
+ await exec("action('setup')")
+ assert.match(querySelector('#layer').innerHTML,/Start-LINE.cmd/)
+ assert.ok(!querySelector('#layer').innerHTML.includes('type="password"'))
+ assert.throws(()=>exec("lineDetails('http://127.0.0.1:8789')"),/HTTPS/)
+ exec("lineDetails('https://test.example.org/')")
+ assert.match(querySelector('#layer').innerHTML,/https:\/\/test.example.org\/api\/line\/webhook/)
+ assert.match(querySelector('#sharetext').dataset.sheet,/PUBLIC_URL=https:\/\/test.example.org/)
+ exec("close()")
+ for(let i=0;i<4;i++){exec('goto('+i+')');assert.ok(querySelector('#root').innerHTML.includes(['近期活動','場地使用','收費管理','外送分帳'][i])||i===1&&querySelector('#root').innerHTML.includes('場地時段'))}
+ exec('edit();detail("102");openChat()')
+ await exec('say("活動")')
+ await exec('ingest(null,sampleText)')
+ assert.match(querySelector('#layer').innerHTML,/382/)
+ exec('goto(3)')
+ assert.match(querySelector('#root').innerHTML,/1,024/)
+ await exec("action('asFriend')")
+ assert.equal(exec('db.admin'),false)
+ assert.ok(!querySelector('#root').innerHTML.includes('新增活動'))
+ assert.ok(querySelector('#root').innerHTML.includes('申請開團'))
+ exec('goto(2)');assert.match(querySelector('#root').innerHTML,/上月盈餘/);assert.ok(querySelector('#root').innerHTML.includes('衛生紙'))
+ assert.ok(!querySelector('#root').innerHTML.includes('新增支出'))
+ exec('goto(3)');assert.ok(querySelector('#root').innerHTML.includes('手動新增'))
+ exec('openChat()');assert.ok(!querySelector('#layer').innerHTML.includes('382'))
+ await exec('say("參加 104")')
+ exec('detail("104")');assert.match(querySelector('#layer').innerHTML,/參加人數/)
+ assert.match(querySelector('#layer').innerHTML,/小晴/)
+ exec('goto(5)');assert.ok(querySelector('#root').innerHTML.includes('我已付款'))
+ exec("switchPerson(2);goto(4)");assert.ok(querySelector('#root').innerHTML.includes('承接開團'))
+ exec('edit()');assert.match(querySelector('#layer').innerHTML,/直接發布活動/)
+ exec('close();goto(2)');assert.match(querySelector('#root').innerHTML,/全月付款紀錄/)
+ assert.ok(!querySelector('#root').innerHTML.includes('data-pay='))
+ const own=await exec("update({type:'acceptRequest',id:db.proposals.find(x=>x.state==='pending').id})")
+ exec('detail('+JSON.stringify(own)+')');assert.match(querySelector('#layer').innerHTML,/候補名單/)
+ assert.match(querySelector('#layer').innerHTML,/編輯/)
+ assert.ok(!querySelector('#layer').innerHTML.includes('data-pay='))
+ exec('switchPerson(1);detail("105")')
+ const partyHtml=querySelector('#layer').innerHTML
+ assert.equal(partyHtml.match(/name="count"/g).length,1)
+ assert.doesNotMatch(partyHtml,/額外同行人數|name="extra"/)
+ assert.match(partyHtml,/data-step="-1"/)
+ assert.match(partyHtml,/data-step="1"/)
+ assert.match(partyHtml,/value="1" required/)
+ exec(`const nodesParty={},partyTest={max:'6',value:'1',dataset:{party:'10000'},closest:()=>({querySelector:k=>nodesParty[k]??={}})};syncParty(partyTest,1)`)
+ assert.equal(exec('partyTest.value'),2)
+ assert.equal(exec("nodesParty['[data-total]'].textContent"),'$200')
+ exec("partyTest.value='6';syncParty(partyTest,1)")
+ assert.equal(exec('partyTest.value'),6)
+ exec('switchPerson(0);detail("103")');assert.match(querySelector('#layer').innerHTML,/加入候補/)
+ 
+ exec("switchPerson(-1);reviewPane='members';goto(4)");assert.ok(querySelector('#root').innerHTML.includes('權限說明'))
+})
+
+test('ten minute venue slots, member proposals and conflict on second approval',()=>{
+ const s=c.seedProfiles(c.fresh()), prop={...event,cap:8}
+ assert.throws(()=>c.apply(s,{type:'propose',event:{...prop,start:'14:03'}},'sim-0',false),/10 分鐘/)
+ assert.throws(()=>c.apply(s,{type:'save',event:prop},'sim-0',false),/權限/)
+ const id=c.apply(s,{type:'propose',event:prop},'sim-0',false)
+ const id2=c.apply(s,{type:'propose',event:prop},'sim-2',false)
+ assert.equal(s.events.length,0)
+ assert.equal(c.view(s,'sim-1',false).proposals.length,0)
+ const approve={type:'review',kind:'proposal',id,decision:'approved'}
+ assert.throws(()=>c.apply(s,approve,'sim-1',false),/權限/)
+ assert.throws(()=>c.apply(s,{...approve,id:id2},'sim-2',false),/權限/)
+ c.apply(s,{type:'acceptRequest',id},'sim-2',false)
+ assert.equal(s.events.length,1)
+ assert.equal(s.events[0].place,'信義桌遊小屋')
+ assert.throws(()=>c.apply(s,{...approve,id:id2}),/重疊/)
+ assert.throws(()=>c.apply(s,approve),/已處理/)
+ c.apply(s,{...approve,id:id2,decision:'rejected',reason:'時段已滿'})
+ assert.equal(s.proposals[0].reason,'時段已滿')
+})
+test('extra guests occupy seats, follow payer and lock during the approval process',()=>{
+ const s=c.seedProfiles(c.fresh())
+ c.apply(s,{type:'save',event:{...event,cap:4}})
+ const run=(a,i=0)=>c.apply(s,a,'sim-'+i,false)
+ run({type:'join',code:'101',name:'冒用',extra:2,arrival:'14:10',departure:'17:50',memo:'先回家'})
+ let e=s.events[0],p=e.people[0]
+ assert.equal(c.seats(e),3);assert.equal(p.name,'小晴')
+ assert.throws(()=>run({type:'join',code:'101',extra:1},1),/名額/)
+ assert.throws(()=>run({type:'join',code:'101'}),/已經/)
+ assert.throws(()=>run({type:'attend',code:'101',departure:'14:00',arrival:'14:20'}),/離開時間/)
+ assert.equal(c.view(s,'sim-1',false).events[0].people[0].memo,undefined)
+ assert.equal(c.view(s,'sim-1',false).bills.length,0)
+ assert.equal(c.view(s,'sim-0',false).bills[0].amount,30000)
+ const claim={type:'claim',method:'轉帳',ref:p.id,memo:'12345'}
+ assert.throws(()=>run(claim,1),/不屬/)
+ assert.throws(()=>run({...claim,amount:1}),/金額/)
+ const id=run(claim)
+ assert.throws(()=>run(claim),/已送審/)
+ assert.throws(()=>run({type:'attend',code:'101',extra:1}),/核銷/)
+ assert.throws(()=>run({type:'leave',code:'101'}),/核銷/)
+ assert.equal(p.paid,false)
+ assert.equal(c.monthReport(s,e.date.slice(0,7)).paid,0)
+ const approve={type:'review',kind:'claim',id,decision:'approved'}
+ assert.throws(()=>run(approve,2),/權限/)
+ c.apply(s,{type:'role',id:s.members[0].id,role:'super'})
+ assert.throws(()=>run(approve),/權限/)
+ assert.throws(()=>run(approve,1),/權限/)
+  c.apply(s,approve)
+ assert.equal(p.paid,true)
+ assert.equal(c.monthReport(s,e.date.slice(0,7)).paid,30000)
+ assert.throws(()=>run(approve,1),/已處理/)
+})
+test('private DM companion adjustment, rejection, resubmission, cancellation and role revocation',()=>{
+ const s=c.seedProfiles(c.fresh());c.apply(s,{type:'save',event:{...event,cap:8}})
+ const say=(cmd,i=0)=>c.bot(s,cmd,'sim-'+i)
+ say('參加 101 +2');say('同行 101 +3');assert.equal(c.seats(s.events[0]),4)
+ say('到離 101 14:10 17:20 一起來')
+ assert.match(say('我的活動'),/一起來/)
+ const number=c.ref(s.events[0].people[0].id)
+ say('申請核銷 '+number+' 現金')
+ const one=s.claims[0]
+ c.bot(s,'退回 '+c.ref(one.id)+' 還沒收到','host','',true)
+ assert.match(say('我的申請'),/還沒收到/)
+ say('申請核銷 '+number+' 轉帳')
+ const two=s.claims[0]
+ c.apply(s,{type:'role',id:s.members[1].id,role:'member'})
+ assert.throws(()=>say('核准 '+c.ref(two.id),1))
+ c.apply(s,{type:'review',kind:'claim',id:two.id,decision:'withdrawn'},'sim-0',false)
+ say('取消 101')
+ assert.equal(c.seats(s.events[0]),0)
+})
+test('club spending is read-only for all non-owners with exact allocations and drill-down',()=>{
+ const s=c.seedProfiles(c.fresh()),month=event.date.slice(0,7)
+ c.apply(s,{type:'save',event:{...event,fee:10100}})
+ c.apply(s,{type:'add',code:'101',name:'客人'})
+ c.apply(s,{type:'pay',person:s.events[0].people[0].id,code:'101',state:'paid'})
+ const expense={type:'expense',date:event.date,cat:2,label:'衛生紙（六入）',amount:20000}
+ for(const m of s.members)assert.throws(()=>c.apply(s,expense,m.user,false),/權限/)
+ const id=c.apply(s,expense),report=c.view(s,'sim-0',false).reports[month]
+ assert.equal(report.paid,10100);assert.equal(report.spent,20000)
+ assert.deepEqual(report.ratios,[50,30,20])
+ assert.equal(report.cats.reduce((s,t)=>s+t.plan,0),0)
+ assert.equal(report.cats[2].spent,20000)
+ assert.match(c.bot(s,'收支 '+month,'sim-0'),/衛生紙/)
+ assert.throws(()=>c.apply(s,{type:'ratios',month,ratios:[60,30,20]}),/100%/)
+ c.apply(s,{type:'ratios',month,ratios:[60,20,20]})
+ c.apply(s,{...expense,id,amount:19900})
+ assert.equal(c.monthReport(s,month).spent,19900)
+ c.apply(s,{type:'deleteExpense',id});assert.equal(c.monthReport(s,month).spent,0)
+})
+test('friend creates food bill, maps a diner to the correct account, staff reconciles separately',()=>{
+ const s=c.seedProfiles(c.fresh()),run=(a,i=0)=>c.apply(s,a,'sim-'+i,false)
+ const orderId=run({type:'receipt',text})
+ const link={type:'linkFood',orderId,name:'小宇',member:s.members[2].id}
+ assert.throws(()=>run(link,1),/權限/)
+ run(link)
+ assert.equal(c.view(s,'sim-2',false).orders.length,0)
+ const r=c.view(s,'sim-2',false).bills[0]
+ assert.equal(r.amount,38200)
+ assert.equal(c.view(s,'sim-1',false).bills.length,0)
+ const id=run({type:'claim',ref:r.ref,method:'現金'},2)
+ assert.throws(()=>run({type:'foodPaid',orderId,on:true,name:'小宇'}),/權限/)
+ assert.throws(()=>run({type:'method',orderId,method:'ratio'}),/核銷/)
+ assert.throws(()=>run({type:'review',kind:'claim',id,decision:'approved'},2),/權限/)
+  c.apply(s,{type:'review',kind:'claim',id,decision:'approved'})
+ assert.equal(c.view(s,'sim-2',false).bills[0].paid,true)
+ assert.equal(c.monthReport(s,'2026-12').paid,0)
+})
+test('verified LIFF identity is shared with the private bot and browser claims cannot forge identity',async()=>{
+ const {env}=lineEnv()
+ const {data}=await call(env,{type:'save',event},c.uid(),'',true)
+ const id='U'+c.uid(),sdk=env.lineFetch
+ Object.assign(env,{NODE_SERVICE:true,LIFF_ID:'test',LINE_LOGIN_CHANNEL_ID:'777',lineFetch:async(u,options)=>{
+ if(!u.endsWith('/verify'))return sdk(u,options)
+ if(options.body.get('id_token')!=='verified')return new Response('{}',{status:400})
+ return new Response(JSON.stringify({name:'阿翔',sub:id,iss:'https://access.line.me',aud:'777',exp:Date.now()/1000+600}))
+ }})
+ const load=async value=>app.fetch(new Request(url+'/api/club',{method:'POST',headers:{'x-table-user':c.uid(),'x-line-id-token':value,'x-invite':data.invite},body:JSON.stringify({type:'load',role:'owner'})}),env)
+ assert.equal((await load('bad')).status,400)
+ assert.equal((await (await load('verified')).json()).me.role,'member')
+ await receive(env,{type:'message',source:{type:'user',userId:id},message:{type:'text',id:'1',text:'參加 101'},webhookEventId:'a1',replyToken:'x'})
+ const v=await (await load('verified')).json()
+ assert.equal(v.events[0].people[0].mine,true)
+ assert.equal(v.me.name,'阿翔')
+ assert.equal(v.bills.length,1)
+ assert.ok(!JSON.stringify(v).includes(id))
+})
+
+test('isolated test account ignores unlisted users, attachments, groups and unsigned calls',async()=>{
+ const {env,sent}=lineEnv(),tester='U'+c.uid(),other='U'+c.uid(),owner=c.uid()
+ Object.assign(env,{NODE_SERVICE:true,LINE_TEST_USER_ID:tester,LINE_ADMIN_USER_ID:tester})
+ const {data}=await call(env,{type:'save',event:{...event,cap:3}},owner,'',true)
+ assert.equal(data.lineTest,true)
+ assert.equal((await call(env,{type:'load'},c.uid(),data.invite)).status,403)
+ const sdk=env.lineFetch,network=[]
+ env.lineFetch=async(u,opts)=>{
+  network.push(u)
+  if(u.endsWith('/verify'))return new Response(JSON.stringify({name:'阿翔',sub:opts.body.get('id_token')==='self'?tester:other,iss:'https://access.line.me',aud:'777',exp:Date.now()/1000+600}))
+  return sdk(u,opts)
+ }
+ const evt={type:'message',source:{type:'user',userId:tester},message:{type:'text',text:'我要報名 101+2'},webhookEventId:'one',replyToken:'reply'}
+ assert.equal((await receive(env,null)).status,200)
+ assert.equal((await receive(env,evt,false)).status,401)
+ await receive(env,{...evt,source:{type:'group',groupId:'group',userId:tester}})
+ await receive(env,{...evt,source:{type:'user',userId:other},message:{type:'file',fileName:'unknown.pdf',fileSize:83,id:'no'}})
+ await receive(env,{...evt,source:{type:'user',userId:other},message:{type:'text',text:'加入 '+data.invite}})
+ assert.equal(network.length,0)
+ await receive(env,evt);await receive(env,evt)
+ assert.equal(sent.length,1);assert.match(sent[0],/單人測試/);assert.match(sent[0],/300/)
+ const info=(await call(env,{type:'load'},owner,'',true)).data
+ assert.equal(info.members.length,1);assert.equal(info.members[0].role,'member')
+ assert.equal(info.events[0].headcount,3)
+ Object.assign(env,{LIFF_ID:'mock',LINE_LOGIN_CHANNEL_ID:'777'})
+ const load=value=>app.fetch(new Request(url+'/api/club',{method:'POST',headers:{'x-table-user':c.uid(),'x-line-id-token':value,'x-invite':data.invite},body:JSON.stringify({type:'load'})}),env)
+ assert.equal((await load('other')).status,403)
+ const web=await (await load('self')).json()
+ assert.equal(web.bills.length,1);assert.equal(web.bills[0].amount,30000)
+})
+test('LINE quick reply selects only a feasible party size and shows the correct amount',()=>{
+ const s=c.seedProfiles(c.fresh()),user='sim-0'
+ c.apply(s,{type:'save',event:{...event,cap:3}})
+ const choose=c.quick(s,user,false,'活動').find(q=>q[0]==='參加 #101')
+ assert.equal(choose[1],'選擇人數 101')
+ assert.match(c.bot(s,choose[1],user),/最多再帶 2 人/)
+ const opts=c.quick(s,user,false,choose[1]).filter(q=>q[1].startsWith('參加 '))
+ assert.deepEqual(opts.map(pair=>pair[1]),['參加 101 +0','參加 101 +1','參加 101 +2'])
+ assert.match(opts[2][0],/300/)
+ c.bot(s,opts[2][1],user)
+ assert.equal(c.seats(s.events[0]),3)
+ assert.equal(c.status(s.events[0]),'已額滿')
+ assert.equal(c.quick(s,'sim-1',false,choose[1]).some(q=>q[1].startsWith('參加 ')),false)
+ assert.throws(()=>c.apply(s,{type:'attend',code:'101',extra:0,arrival:'14:03'},user,false),/10 分鐘/)
+ assert.equal(c.seats(s.events[0]),3)
+ c.bot(s,'同行 101 +0',user)
+ assert.equal(c.seats(s.events[0]),1)
+ assert.equal(c.view(s,user,false).bills[0].amount,10000)
+})
+
+test('three roles: direct publishing, own-event management, request acceptance, payment access',()=>{
+  const s=c.seedProfiles(c.fresh()),run=(a,i=0)=>c.apply(s,a,'sim-'+i,false)
+  assert.deepEqual(Object.keys(c.roles),['member','super','owner'])
+  const date=c.plus(c.day(),5),e={...event,date,cap:3}
+  assert.throws(()=>run({type:'save',event:e}),/權限/)
+  const code=run({type:'save',event:{...e,fee:1}},2)
+  assert.equal(s.events[0].author,s.members[2].id)
+  assert.equal(s.events[0].fee,10000)
+  assert.equal(c.view(s,'sim-2',false).events[0].manage,true)
+  assert.equal(c.view(s,'sim-3',false).events[0].manage,false)
+  assert.throws(()=>run({type:'save',event:{...e,code,start:'15:00'}},3),/只能管理/)
+  run({type:'save',event:{...e,code,start:'15:00',fee:0}},2)
+  assert.equal(s.events[0].start,'15:00')
+  assert.equal(s.events[0].fee,10000)
+  const p=run({type:'propose',event:{...e,date:c.plus(date,1)}})
+  assert.equal(c.view(s,'sim-3',false).proposals.length,1)
+  assert.throws(()=>run({type:'acceptRequest',id:p}),/權限/)
+  assert.throws(()=>run({type:'review',kind:'proposal',id:p,decision:'approved'},3),/權限/)
+  const accepted=run({type:'acceptRequest',id:p},3)
+  assert.equal(s.events.find(x=>x.code===accepted).author,s.members[3].id)
+  assert.throws(()=>run({type:'acceptRequest',id:p},2),/已處理/)
+  run({type:'join',code})
+  const person=s.events[0].people[0].id
+  const claim=run({type:'claim',ref:person,method:'現金'})
+  assert.equal(c.view(s,'sim-3',false).paymentRecords[0].state,'待核銷')
+  assert.equal(c.view(s,'sim-0',false).paymentRecords.length,0)
+  assert.throws(()=>run({type:'pay',code,person,state:'paid'},2),/權限/)
+  assert.throws(()=>run({type:'review',kind:'claim',id:claim,decision:'approved'},2),/權限/)
+  assert.equal(c.view(s,'sim-3',false).claims.length,0)
+  c.apply(s,{type:'review',kind:'claim',id:claim,decision:'approved'})
+  assert.equal(c.view(s,'sim-3',false).paymentRecords[0].state,'已收費')
+  assert.throws(()=>c.apply(s,{type:'role',id:s.members[0].id,role:'owner'}),/無效/)
+  c.apply(s,{type:'role',id:s.members[2].id,role:'member'})
+  assert.throws(()=>run({type:'cancelEvent',code},2),/權限/)
+})
+test('waitlist privacy, order, capacity and authorization',()=>{
+  const s=c.seedProfiles(c.fresh()),run=(a,i=0)=>c.apply(s,a,'sim-'+i,false)
+  const code=run({type:'save',event:{...event,cap:2}},2),e=s.events[0]
+  run({type:'join',code,extra:1})
+  run({type:'waitlist',code},1)
+  run({type:'waitlist',code,extra:1},3)
+  assert.throws(()=>run({type:'waitlist',code},1),/已經/)
+  assert.equal(c.view(s,'sim-1',false).events[0].waitlist.length,1)
+  assert.equal(c.view(s,'sim-0',false).events[0].waitlist.length,0)
+  const id=e.waitlist[1].id
+  assert.throws(()=>run({type:'waitMove',code,person:id,direction:-1},3),/權限/)
+  run({type:'waitMove',code,person:id,direction:-1},2)
+  assert.equal(e.waitlist[0].id,id)
+  assert.throws(()=>run({type:'waitApprove',code,person:id},2),/名額/)
+  run({type:'leave',code})
+  run({type:'waitApprove',code,person:id},2)
+  assert.equal(c.seats(e),2)
+  assert.equal(c.view(s,'sim-3',false).bills[0].amount,20000)
+  run({type:'waitRemove',code,person:e.waitlist[0].id},2)
+  assert.equal(e.waitlist.length,0)
+})
+test('legacy staff migration is least privilege; single master',()=>{
+ const s=c.fresh()
+ for(const role of ['member','manager','cashier','planner','owner'])s.members.push({id:c.uid(),name:role,user:role,role})
+ c.upgrade(s)
+ assert.deepEqual(s.members.map(m=>m.role),['member','super','member','member','member'])
+ assert.equal(c.view(s,'owner',false).me.role,'member')
+ assert.equal(c.view(s,'host',true).me.role,'owner')
+})
+
+test('HTTP authorization uses stored role, not client supplied identity or author',async()=>{
+ const env={DB:mockDB(),ADMIN_KEY:c.uid()},host=c.uid(),a=c.uid(),b=c.uid()
+ const {data}=await call(env,{type:'load'},host,'',true)
+ const inv=data.invite
+ const pa=await call(env,{type:'profile',name:'超級候選',role:'owner'},a,inv)
+ const pb=await call(env,{type:'profile',name:'一般玩家'},b,inv)
+ assert.equal(pa.data.me.role,'member')
+ assert.equal((await call(env,{type:'role',id:pa.data.me.id,role:'super'},a,inv)).status,400)
+ assert.equal((await call(env,{type:'role',id:pa.data.me.id,role:'super'},host,'',true)).status,200)
+ assert.equal((await call(env,{type:'save',event,role:'owner'},b,inv)).status,400)
+ const published=await call(env,{type:'save',event:{...event,author:pb.data.me.id,fee:0}},a,inv)
+ assert.equal(published.status,200)
+ assert.equal(published.data.events[0].author,pa.data.me.id)
+ assert.equal(published.data.events[0].fee,10000)
+ const code=published.data.result
+ assert.equal((await call(env,{type:'cancelEvent',code,admin:true},b,inv)).status,400)
+ assert.equal((await call(env,{type:'join',code},b,inv)).status,200)
+ assert.equal((await call(env,{type:'load'},a,inv)).data.paymentRecords.length,1)
+ assert.equal((await call(env,{type:'load'},b,inv)).data.paymentRecords.length,0)
+ await call(env,{type:'role',id:pa.data.me.id,role:'member'},host,'',true)
+ assert.equal((await call(env,{type:'cancelEvent',code},a,inv)).status,400)
+})
+
+test('public budget uses prior gross receipts across years, including an idle month',()=>{
+ const s=c.seedProfiles(c.fresh()),month='2027-01'
+ function paidEvent(date,fee){
+   const code=c.apply(s,{type:'save',event:{...event,date,fee}})
+   c.apply(s,{type:'add',code,name:'測試'})
+   const person=s.events.at(-1).people[0].id
+   c.apply(s,{type:'pay',code,person,state:'paid'})
+ }
+ paidEvent('2026-12-31',10100)
+ c.apply(s,{type:'expense',date:'2026-12-02',cat:0,label:'電費',amount:8000})
+ const read=()=>c.view(s,'sim-0',false).reports[month]
+ const initial=read()
+ assert.equal(initial.previousNet,2100)
+ assert.equal(initial.budget,10100)
+ assert.equal(initial.net,0)
+ const plans=r=>r.cats.map(x=>x.plan)
+ assert.deepEqual(plans(initial),[5100,3000,2000])
+ paidEvent('2027-01-01',50000)
+ c.apply(s,{type:'expense',date:'2027-01-02',cat:1,label:'桌遊',amount:60000})
+ assert.equal(read().net,-10000)
+ assert.deepEqual(plans(read()),plans(initial))
+ assert.equal(read().cats[1].spent,60000)
+ c.apply(s,{type:'ratios',month,ratios:[20,40,40]})
+ assert.deepEqual(plans(read()),[2000,4100,4000])
+ assert.match(c.bot(s,'收支 '+month,'sim-0'),/上月盈餘 .*21.*本月預算 .*101/s)
+ const feb=c.view(s,'sim-0',false).reports['2027-02']
+ assert.equal(feb.previousNet,-10000)
+ assert.equal(feb.budget,50000)
+})

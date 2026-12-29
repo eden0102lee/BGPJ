@@ -1,0 +1,6 @@
+# Windows 批次檔需要 CRLF，shell 腳本需要 LF
+*.cmd text eol=crlf
+*.sh text eol=lf
+
+# 第三方檔案保持原始位元組
+TableDay-Source/TableDay/vendor/** -text

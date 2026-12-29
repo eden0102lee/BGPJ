@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#f6f8f5">
+<title>LINE 單人測試｜揪一桌</title>
+<link rel="stylesheet" href="/setup.css">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><rect width='10' height='10' fill='%23157954' rx='2'/><circle cx='3' cy='3' r='1.2' fill='white'/><circle cx='7' cy='7' r='1.2' fill='white'/></svg>">
+<script src="/setup.js" defer></script>
+</head>
+<body>
+<header><div class="wrap row">
+  <div class="brand"><!--LOGO--><div>揪一桌<small>信義桌遊小屋</small></div></div>
+  <div class="links"><a href="https://manager.line.biz/" target="_blank" rel="noreferrer">官方帳號管理 ↗</a><a href="https://developers.line.biz/console/" target="_blank" rel="noreferrer">LINE Developers ↗</a></div>
+</div></header>
+<main class="wrap">
+  <section class="hero"><!--SCENE--><div><div class="eyebrow">本機設定　/　單人測試</div>
+    <h1>連接 LINE 私訊</h1><p>用自己的 LINE 報名、查帳單，再到網站核銷。</p></div>
+  </section>
+  <div id="alert" role="alert" hidden></div>
+  <div class="columns">
+    <div class="stack">
+      <section class="panel" id="credentials">
+        <div class="heading"><span>1</span><h2>填入頻道資料</h2></div>
+        <p>在 <a href="https://developers.line.biz/console/" target="_blank" rel="noreferrer">LINE Developers Console ↗</a> 開啟官方帳號的 Messaging API 頻道。</p>
+        <form id="start" autocomplete="off" method="post">
+          <label for="secret">Channel secret <small>Basic settings</small></label>
+          <input type="password" id="secret" placeholder="頻道密鑰，32 碼" required autocomplete="new-password" spellcheck="false" maxlength="128">
+          <label for="tester">Your user ID <small>Basic settings</small></label>
+          <input type="password" id="tester" placeholder="個人的 U 開頭識別碼" required autocomplete="off" spellcheck="false" maxlength="100">
+          <label for="token">Channel access token <small>Messaging API</small></label>
+          <input type="password" id="token" placeholder="完整權杖，保留結尾符號" required autocomplete="new-password" spellcheck="false" maxlength="4200">
+          <label class="check"><input type="checkbox" id="seed" checked><span>準備一場測試活動 <small>6 席 · 每人 NT$100</small></span></label>
+          <button class="primary full" id="go" disabled>檢查頻道並啟動單人測試</button>
+        </form>
+        <p class="note">啟動時向 LINE 核對官方帳號、個人資料和既有 Webhook。金鑰只在本次執行期間使用。測試帳本另存本機，請勿填入真實付款資料。</p>
+        <details><summary>找不到頻道或個人識別碼？</summary>
+          <p>先在官方帳號管理後台的「設定 → Messaging API」確認是否已啟用。若看不到 Your user ID，請檢查 Business ID 是否已連結個人 LINE，再加官方帳號為好友。私訊測試不需 LIFF。</p>
+        </details>
+        <details id="prereq"><summary>沒有公開 HTTPS 網址？</summary>
+          <p>可先安裝 <a href="https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/downloads/" target="_blank" rel="noreferrer">cloudflared ↗</a>，再啟動本工具。Windows 也可執行 <code>winget install --id Cloudflare.cloudflared --exact</code>。測試時由你決定是否啟動臨時通道，資料會經 Cloudflare 傳送。僅限測試使用。</p>
+        </details>
+      </section>
+      <section class="panel" id="connected" hidden>
+        <div class="row"><div><div class="eyebrow">已核對官方帳號</div><h2 id="bot"></h2></div><button id="stop" class="danger">停止測試</button></div>
+        <p id="profile"></p>
+        <a class="button full" href="/" target="_blank" rel="noopener">開啟屋主測試帳本 ↗</a>
+      </section>
+      <section class="panel" id="addressPanel" hidden>
+        <div class="heading"><span>2</span><h2>準備 Webhook 網址</h2></div>
+        <p id="registered" class="notice"></p>
+        <div id="chooser">
+          <div class="pick">
+            <h3>建立臨時 HTTPS 網址</h3>
+            <p>只公開接收埠 <strong class="port">8789</strong>。測試事件會經 Cloudflare 傳送，每次啟動會取得新網址。請先確認可使用此服務。</p>
+            <p id="missing" class="note" hidden>尚未安裝 cloudflared。可先<a href="https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/downloads/" target="_blank" rel="noreferrer">下載官方工具 ↗</a>，加入 PATH 後重新啟動本工具。</p>
+            <button id="tunnel" class="full">同意並建立臨時網址</button>
+          </div>
+          <form id="address" method="post">
+            <label for="url">使用自己的 HTTPS 網域</label>
+            <p>請將外部 Webhook 轉送至 <code id="target"></code>，保留原始本文及簽章。請勿轉送本機設定頁。</p>
+            <div class="inputline"><input id="url" type="url" required placeholder="https://bot.yourdomain.tw" spellcheck="false" autocomplete="off"><button>產生網址</button></div>
+          </form>
+        </div>
+        <div id="prepared" hidden>
+          <label for="endpoint">Webhook URL</label>
+          <div class="inputline"><input id="endpoint" readonly><button id="copy">複製</button></div>
+          <p id="addressNote"></p>
+          <button id="verify" class="primary full">請 LINE 傳送空白驗證事件</button>
+          <p class="note">僅向此網址送出驗證，不會替你變更後台設定或傳送聊天訊息。</p>
+          <button id="editAddress" class="link">變更網址</button>
+        </div>
+      </section>
+      <section class="panel" id="instructions" hidden>
+        <div class="heading"><span>3</span><h2>啟用後測試私訊</h2></div>
+        <ol>
+          <li>確認接收端驗證成功，再到 <a href="https://developers.line.biz/console/" target="_blank" rel="noreferrer">Messaging API ↗</a> 設定 Webhook URL。若頻道已有其他服務，請先保留原設定，勿直接覆蓋。</li>
+          <li>按 Verify，成功後開啟 Use webhook，再按下方「重新核對後台」。留意官方帳號原有的歡迎訊息和自動回應。</li>
+          <li id="directions"></li>
+          <li>用「帳單」下方的付款按鈕送出測試核銷，由屋主到「審核中心」確認。請勿真的轉帳。</li>
+        </ol>
+        <button id="inspect" class="full">重新核對後台</button>
+      </section>
+    </div>
+    <aside class="stack">
+      <section class="panel status" aria-label="串接進度">
+        <div class="row"><h2>串接進度</h2><span class="pill" id="state">待設定</span></div>
+        <ul>
+          <li id="stageBot"><i></i><div>官方帳號<small>等待頻道資料</small></div></li>
+          <li id="stageHook"><i></i><div>Webhook 驗證<small>等待 HTTPS 網址</small></div></li>
+          <li id="stageActive"><i></i><div>LINE 後台<small>尚未核對啟用狀態</small></div></li>
+          <li id="stageMessage"><i></i><div>一對一私訊<small>等待首次私訊與回覆</small></div></li>
+        </ul>
+        <p class="notice" id="diag" hidden></p>
+      </section>
+      <section class="panel" id="preview">
+        <h3>先試跑報名與核銷</h3>
+        <p>用虛構帳號模擬一筆私訊報名，全程在記憶體執行，不會送到 LINE 或寫入帳本。</p>
+        <button id="dry" class="full" disabled>本機試跑</button>
+        <div id="dryResult" role="status" hidden></div>
+      </section>
+      <section class="panel" id="endnote" hidden><h3>結束測試前</h3>
+        <p>先關閉 Use webhook 或還原原有服務，再按「停止測試」。關閉此分頁不會停止接收端。測試資料會保留在本機。</p>
+      </section>
+      <p class="asideNote">只處理指定帳號的私訊。群組、其他使用者與正式帳本都不參與這次測試。</p>
+    </aside>
+  </div>
+</main>
+<footer>揪一桌　·　信義桌遊小屋　·　台北時間</footer>
+</body>
+</html>
