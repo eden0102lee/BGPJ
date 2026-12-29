@@ -162,7 +162,8 @@ function tableDay(){
   function openMonth(s,date){
     if(s.archivedBefore&&date<s.archivedBefore&&!s.reopened?.[date.slice(0,7)])fail(date.slice(0,7)+' 的帳目已封存，請屋主先在後台重新開啟這個月份。')
   }
-  function addOrder(s,raw,source='pdf'){
+  const manualOrderConflict='時間、店家及餐點與另一筆手動訂單相同，但點餐人不同，請確認是否為獨立訂單。'
+  function addOrder(s,raw,source='pdf',separateManual=false){
     if(!validDate(raw.date)||!Array.isArray(raw.items)||!raw.items.length||raw.items.length>100||!Array.isArray(raw.fees)||raw.fees.length>40)fail('請確認日期與品項。')
     openMonth(s,raw.date)
     const o={id:uid(),source,shop:clean(raw.shop,90),date:raw.date,clock:clean(raw.clock||'',5,true),method:raw.method==='ratio'?'ratio':'equal',paid:[],items:raw.items.map(i=>({name:clean(i.name,36),label:clean(i.label,160),qty:num(i.qty,1,999),amount:num(i.amount)})),fees:raw.fees.map(f=>({label:clean(f.label,38),amount:num(f.amount,-100000000)}))}
@@ -171,7 +172,14 @@ function tableDay(){
     o.total=num(o.subtotal+o.fees.reduce((a,x)=>a+x.amount,0))
     if(raw.total!==undefined&&(o.total!==raw.total||o.subtotal!==raw.subtotal))fail('金額與電子單據不符。')
     const key=t=>norm(t.date+'|'+t.clock+'|'+t.shop+'|'+t.total+'|'+t.items.map(x=>x.label+x.qty+'x'+x.amount).join('|'))
-    if(s.orders.some(x=>key(x)===key(o)))fail('這筆訂單已整理過，沒有重複入帳。')
+    const collisions=s.orders.filter(x=>key(x)===key(o))
+    if(collisions.length){
+      // Only genuinely different diner names on manually entered orders qualify.
+      // An identical manual order or any receipt import is never overrideable.
+      const diners=t=>JSON.stringify(t.items.map(x=>dinerKey(x.name)).sort())
+      if(source!=='manual'||collisions.some(x=>x.source!=='manual'||diners(x)===diners(o)))fail('這筆訂單已整理過，沒有重複入帳。')
+      if(separateManual!==true)fail(manualOrderConflict)
+    }
     s.orders.unshift(o)
     return o
   }
@@ -533,7 +541,7 @@ function tableDay(){
   function memberOrder(s,me,a){
     if(a.type==='receipt'||a.type==='manual'){
       const raw=a.type==='manual'?a.order:R.parse(a.text)
-      const o=addOrder(s,raw,a.type==='receipt'||a.fromPDF?'pdf':'manual')
+      const o=addOrder(s,raw,a.type==='receipt'||a.fromPDF?'pdf':'manual',a.separateManual===true)
       o.creator=me.id;o.creatorName=me.name
       return o.id
     }
@@ -967,5 +975,5 @@ function tableDay(){
     if(!admin)out.push(['申請開團','開團 教學'])
     return out.slice(0,13)
   }
-  return {wishLimit,payMethods,dinerAlias,dinerAliasAmbiguous,suggestedMembers,defaultFee,canManage,seats,party,categories,monthReport,R,uid,fresh,demo,names,day,plus,clock,validDate,dateText,status,cash,apply,view,join,sorted,bot,addOrder,shares,bill,info,upgrade,roles,venue,actor,byId,register,rebind,dues,bills,paymentRecords,archivable,closeMonths,rights,queue,personas,seedProfiles,quick,conflict,overnight,ends,during,span,ref,timeOK,stateName,lineEndpoint}
+  return {manualOrderConflict,wishLimit,payMethods,dinerAlias,dinerAliasAmbiguous,suggestedMembers,defaultFee,canManage,seats,party,categories,monthReport,R,uid,fresh,demo,names,day,plus,clock,validDate,dateText,status,cash,apply,view,join,sorted,bot,addOrder,shares,bill,info,upgrade,roles,venue,actor,byId,register,rebind,dues,bills,paymentRecords,archivable,closeMonths,rights,queue,personas,seedProfiles,quick,conflict,overnight,ends,during,span,ref,timeOK,stateName,lineEndpoint}
 }
