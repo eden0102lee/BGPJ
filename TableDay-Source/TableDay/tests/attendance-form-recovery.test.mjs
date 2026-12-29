@@ -117,3 +117,53 @@ test('lost refresh or uncertain mutation preserves original draft form and never
  await assert.rejects(q.submit(guestFields(1,'未確認結果'),{code:id,mode:'attend',attendanceBaseline:old}),/操作結果尚未確認/)
  assert.equal(writes.length,2);assert.equal(reads.length,1,'uncertain result must not auto-retry or reload the form')
 })
+
+for(const approved of [false,true])test('stale attendance modal refreshes and locks after another tab '+(approved?'has claim approved':'submits pending claim')+' on real localhost Worker',async t=>{
+ if(Number(process.versions.node.split('.')[0])<24){t.skip('Node24 needed');return}
+ const DB=await openDatabase(),server=await serve({port:0,env:{DB,ADMIN_KEY:'synthetic-claim-lock-owner-only'}})
+ t.after(async()=>{await new Promise(r=>server.close(r));DB.close()})
+ const origin='http://127.0.0.1:'+server.address().port
+ function transport(){
+  const jar=new Map(),calls=[]
+  const fetcher=async(url,opts)=>{
+   const r=await fetch(origin+url,{...opts,headers:{...opts.headers,origin,cookie:[...jar].map(([k,v])=>k+'='+v).join('; ')}})
+   calls.push({url,body:JSON.parse(opts.body),status:r.status})
+   for(const c of r.headers.getSetCookie()){const p=c.split(';')[0],i=p.indexOf('=');p.slice(i+1)?jar.set(p.slice(0,i),p.slice(i+1)):jar.delete(p.slice(0,i))}
+   return r
+  }
+  return {fetcher,calls}
+ }
+ const ownTransport=transport(),memberTransport=transport(),owner=boot(built,ownTransport.fetcher),a=boot(built,memberTransport.fetcher),password='Synthetic-only-47!'
+ owner.context.fields={key:'synthetic-claim-lock-owner-only',username:'ownerqa',password,again:password}
+ await owner.run('hostedSubmit("siteOwner",fields)')
+ const code=await owner.run('update('+JSON.stringify({type:'save',event})+')')
+ a.context.fields={username:'playerqa',name:'合成甲',password,again:password};a.context.testInvite=owner.run('db.invite')
+ a.run('invite=testInvite;beginInviteContext()');await a.run('hostedSubmit("siteRegister",fields)')
+ a.run('detail('+JSON.stringify(code)+')')
+ await a.submit(guestFields(2,'已報名兩位'),{code,mode:'join'})
+ const staleBaseline=baseline(a.dialog());assert.equal(JSON.parse(staleBaseline).extra,1)
+ assert.doesNotMatch(a.dialog(),/name="count"[^>]*disabled/);assert.match(a.dialog(),/待付 \$200/)
+ const b=boot(built,memberTransport.fetcher);await b.run('hostedStart()')
+ const ref=b.run('db.bills.find(x=>x.code==='+JSON.stringify(code)+').ref')
+ await b.run('update('+JSON.stringify({type:'claim',ref,amount:20000,method:'現金',memo:'合成申請'})+')')
+ if(approved){
+   await owner.run('hostedStart()')
+   const claim=owner.run('db.claims.find(c=>c.ref==='+JSON.stringify(ref)+'&&c.state==="pending").id')
+   await owner.run('update('+JSON.stringify({type:'review',kind:'claim',id:claim,decision:'approved'})+')')
+ }
+ const start=memberTransport.calls.length
+ await a.submit(guestFields(3,'未送出的三人草稿'),{code,mode:'attend',attendanceBaseline:staleBaseline})
+ assert.deepEqual(memberTransport.calls.slice(start).map(x=>[x.body.type,x.status]),[['attend',400],['load',200]],'one rejected mutation and one read, never a replay')
+ const html=a.dialog()
+ assert.match(html,/付款核銷狀態已更新/);assert.match(html,/未送出的三人草稿/);assert.match(html,/尚未寫入/)
+ assert.match(html,/name="count"[^>]*value="2"[^>]*disabled/)
+ assert.match(html,/data-step="-1"[^>]*disabled/);assert.match(html,/data-step="1"[^>]*disabled/)
+ assert.doesNotMatch(html,/data-act="leave:/);assert.match(html,/data-act="page:5"/)
+ assert.equal(a.run('db.bills.find(x=>x.ref==='+JSON.stringify(ref)+').amount'),20000)
+ assert.equal(a.run('db.bills.find(x=>x.ref==='+JSON.stringify(ref)+').waiting'),!approved)
+ assert.equal(a.run('db.bills.find(x=>x.ref==='+JSON.stringify(ref)+').paid'),approved)
+ assert.equal(a.run('db.events.find(e=>e.code==='+JSON.stringify(code)+').people.find(p=>p.mine).extra'),1)
+ assert.equal(a.run('db.events.find(e=>e.code==='+JSON.stringify(code)+').people.find(p=>p.mine).memo'),'已報名兩位')
+ assert.equal(JSON.parse(baseline(html)).extra,1)
+ assert.match(html,approved?/收款已確認.*請洽屋主/:/待核銷[\s\S]*撤回核銷申請/)
+})
