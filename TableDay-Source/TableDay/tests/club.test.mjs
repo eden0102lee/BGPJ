@@ -638,3 +638,109 @@ test('LINE browser sign-in restores the event, handles cancellation and keeps to
  assert.match(accepted.html,/確認綁定/)
  assert.ok(!JSON.stringify([...values]).includes('mock-private-token'))
 })
+
+// Handoff acceptance case: sessions of 100 and 200 plus 145 of food, 445 in total.
+function owing(){
+ const s=c.seedProfiles(c.fresh()),run=(a,i=0)=>c.apply(s,a,'sim-'+i,false),own=a=>c.apply(s,a)
+ own({type:'save',event:{...event,cap:6}})
+ own({type:'save',event:{...event,cap:6,start:'18:00',end:'20:00'}})
+ run({type:'join',code:'101'});run({type:'join',code:'102',extra:1});run({type:'join',code:'101'},1)
+ const orderId=own({type:'manual',order:{shop:'便當店',date:c.day(),clock:'12:00',items:[{name:'晴',label:'便當',qty:1,amount:14500},{name:'路人',label:'湯',qty:1,amount:5000}],fees:[]}})
+ own({type:'linkFood',orderId,name:'晴',member:s.members[0].id})
+ const mine=(i=0)=>c.view(s,'sim-'+i,false),host=()=>c.view(s,'host',true)
+ return {s,run,own,orderId,mine,host,ids:s.members.map(m=>m.id),bill:n=>mine().bills.find(b=>b.amount===n)}
+}
+const pick=b=>({ref:b.ref,amount:b.amount})
+test('manual reminders list only unpaid bills, split out pending claims and stop once settled',()=>{
+ const {s,run,own,mine,host,ids,bill}=owing(),due=()=>host().dues.find(d=>d.id===ids[0])
+ assert.equal(due().total,44500);assert.equal(due().rows.length,3);assert.equal(due().reminded,'')
+ assert.equal(mine().reminder,null)
+ run({type:'claim',...pick(bill(20000)),method:'轉帳'})
+ assert.equal(due().total,24500);assert.equal(due().waiting,1);assert.equal(due().waitingTotal,20000)
+ assert.equal(own({type:'remind',members:[ids[0]]}),1)
+ assert.equal(mine().reminder.total,24500);assert.ok(due().reminded)
+ assert.deepEqual(mine().reminder.rows.map(r=>r.amount).sort(),[10000,14500])
+ // Nobody else sees the notice or the overview.
+ assert.equal(mine(1).reminder,null);assert.deepEqual(mine(1).dues,[]);assert.deepEqual(mine(2).unlinkedDues,[])
+ assert.ok(!JSON.stringify(mine(1)).includes('便當店'))
+ // A rejected claim was not part of this reminder. Sending again picks it up.
+ own({type:'review',kind:'claim',id:s.claims[0].id,decision:'rejected',reason:'未收到'})
+ assert.equal(mine().reminder.total,24500)
+ own({type:'remind',members:ids})
+ assert.equal(mine().reminder.total,44500);assert.equal(s.reminders.filter(r=>r.member===ids[0]).length,1)
+ run({type:'claimMany',items:mine().bills.map(pick),method:'現金'})
+ assert.equal(mine().reminder,null);assert.equal(due(),undefined)
+ assert.throws(()=>own({type:'remind',members:[ids[0]]}),/沒有待付/)
+ // Waived, free and cancelled entries are never chased.
+ own({type:'pay',code:'101',person:s.events[0].people[1].id,state:'free'})
+ assert.equal(mine(1).reminder,null);assert.equal(host().dues.length,0)
+})
+test('only the owner can remind, and unlinked names are reported instead of guessed',()=>{
+ const {s,run,own,host,ids}=owing()
+ own({type:'role',id:ids[2],role:'super'})
+ for(const i of [0,2])assert.throws(()=>run({type:'remind',members:[ids[0]]},i),/屋主/)
+ assert.throws(()=>c.apply(s,{type:'remind',members:[ids[0]]},'stranger',false),/屋主/)
+ for(const members of [undefined,[],'all',['missing']])assert.throws(()=>own({type:'remind',members}))
+ assert.equal(s.reminders.length,0)
+ own({type:'add',code:'101',name:'現場朋友'})
+ assert.deepEqual(host().unlinkedDues.map(r=>[r.name,r.amount]).sort(),[['現場朋友',10000],['路人',5000]].sort())
+ assert.ok(!host().dues.some(d=>['現場朋友','路人'].includes(d.name)))
+})
+test('several bills are claimed together or not at all',()=>{
+ const {s,run,mine,bill}=owing(),items=mine().bills.map(pick),send=(x,i=0)=>run({type:'claimMany',items:x,method:'轉帳',memo:'末五碼 12345'},i)
+ for(const bad of [[],undefined,[items[0],items[0]],[items[0],{...items[1],amount:1}],[items[0],{ref:items[1].ref}],[items[0],{ref:'missing',amount:100}]])assert.throws(()=>send(bad))
+ assert.throws(()=>send(items,1),/不屬於你/)
+ assert.throws(()=>run({type:'claimMany',items,method:'支票'}),/付款方式/)
+ assert.equal(s.claims.length,0)
+ assert.equal(send(items.slice(0,2)),2)
+ assert.equal(new Set(s.claims.map(x=>x.batch)).size,1);assert.ok(s.claims[0].batch)
+ assert.ok(s.claims.every(x=>x.memo==='末五碼 12345'&&x.state==='pending'))
+ assert.throws(()=>send(items),/已送審/);assert.equal(s.claims.length,2)
+ run({type:'review',kind:'claim',id:s.claims[0].id,decision:'withdrawn'})
+ assert.equal(mine().bills.filter(b=>b.waiting).length,1)
+ assert.ok(bill(14500))
+})
+test('batch approval is owner-only, atomic and updates entrance and food payments',()=>{
+ const {s,run,own,orderId,mine}=owing()
+ run({type:'claimMany',items:mine().bills.map(pick),method:'轉帳'})
+ const ids=s.claims.map(x=>x.id)
+ assert.throws(()=>run({type:'approveClaims',ids}),/權限/)
+ own({type:'role',id:s.members[2].id,role:'super'})
+ assert.throws(()=>run({type:'approveClaims',ids},2),/權限/)
+ for(const bad of [[],undefined,[ids[0],ids[0]],[ids[0],'missing']])assert.throws(()=>own({type:'approveClaims',ids:bad}))
+ // One changed bill blocks the whole batch.
+ const last=s.claims.at(-1),amount=last.amount
+ last.amount++
+ assert.throws(()=>own({type:'approveClaims',ids}),/帳目已變動/)
+ assert.ok(s.claims.every(x=>x.state==='pending'));assert.ok(mine().bills.every(b=>!b.paid))
+ last.amount=amount
+ assert.equal(own({type:'approveClaims',ids}),3)
+ assert.ok(mine().bills.every(b=>b.paid));assert.deepEqual(s.orders.find(o=>o.id===orderId).paid,['晴'])
+ assert.ok(s.claims.every(x=>x.state==='approved'&&x.reviewer==='屋主'))
+ assert.throws(()=>own({type:'approveClaims',ids}),/已處理/)
+})
+test('ledgers saved before reminders existed still open',()=>{
+ const {s}=owing()
+ delete s.reminders
+ const v=c.view(JSON.parse(JSON.stringify(s)),'host',true)
+ assert.equal(v.dues.length,2);assert.equal(v.reminder,null)
+})
+test('HTTP reminders and batch settlement trust the stored role only',async()=>{
+ const env={DB:mockDB(),ADMIN_KEY:c.uid()},host=c.uid(),a=c.uid(),b=c.uid()
+ const {invite}=(await call(env,{type:'save',event:{...event,cap:6}},host,'',true)).data
+ await call(env,{type:'save',event:{...event,cap:6,start:'18:00',end:'20:00'}},host,'',true)
+ for(const [user,name] of [[a,'甲'],[b,'乙']])for(const code of ['101','102'])await call(env,{type:'join',code,name},user,invite)
+ const dues=(await call(env,{type:'load'},host,'',true)).data.dues
+ assert.deepEqual(dues.map(d=>d.total),[20000,20000])
+ assert.equal((await call(env,{type:'remind',members:dues.map(d=>d.id),admin:true},a,invite)).status,400)
+ assert.equal((await call(env,{type:'remind',members:[dues[0].id]},host,'',true)).data.result,1)
+ const mine=(await call(env,{type:'load'},a,invite)).data
+ assert.equal(mine.reminder.total,20000);assert.deepEqual(mine.dues,[])
+ assert.equal((await call(env,{type:'load'},b,invite)).data.reminder,null)
+ const sent=(await call(env,{type:'claimMany',items:mine.bills.map(pick),method:'現金'},a,invite)).data
+ assert.equal(sent.result,2);assert.equal(sent.reminder,null)
+ const ids=sent.claims.map(x=>x.id)
+ assert.equal((await call(env,{type:'approveClaims',ids},a,invite)).status,400)
+ assert.equal((await call(env,{type:'approveClaims',ids},host,'',true)).data.result,2)
+ assert.ok((await call(env,{type:'load'},a,invite)).data.bills.every(x=>x.paid))
+})

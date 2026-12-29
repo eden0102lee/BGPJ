@@ -1,6 +1,6 @@
 {
   "name":"tableday-club",
-  "version":"2.2.4",
+  "version":"2.3.0",
   "type":"module",
   "private":true,
   "engines":{"node":">=18.18.0"},

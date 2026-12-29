@@ -36,6 +36,7 @@ function tableDay(){
   function upgrade(s){
     for(const field of ['members','claims','proposals','history','seen','expenses'])s[field]??=[]
     s.dinerAliases??=[]
+    s.reminders??=[]
     s.ratios??={}
     // Existing narrowly scoped staff are not silently granted wider publishing rights.
     for(const m of s.members){
@@ -183,10 +184,71 @@ function tableDay(){
     }
     return rows.map(r=>({...r,waiting:!!pending(s,r.ref)})).sort((a,b)=>b.date.localeCompare(a.date))
   }
-  function settle(s,request){
-    const m=byId(s,request.author)
-    const r=bills(s,m).find(x=>x.ref===request.ref)
+  const total=rows=>rows.reduce((n,r)=>n+r.amount,0)
+  // Unpaid bills by member. Claims under review are counted apart and never chased.
+  function dues(s){
+    return s.members.map(m=>{
+      const open=bills(s,m).filter(b=>!b.paid),rows=open.filter(b=>!b.waiting),waiting=open.filter(b=>b.waiting)
+      return {id:m.id,name:m.name,rows,total:total(rows),waiting:waiting.length,waitingTotal:total(waiting),reminded:s.reminders.find(r=>r.member===m.id)?.sent||''}
+    }).filter(d=>d.rows.length)
+  }
+  // Money owed under a name with no member account: nobody can be reminded until it is linked.
+  function unlinkedDues(s){
+    const seated=s.events.filter(e=>!e.cancelled&&e.fee).flatMap(e=>e.people.filter(p=>!p.paid&&!p.free&&!actor(s,p.user))
+      .map(p=>({kind:'入場費',name:p.name,title:e.title,date:e.date,amount:e.fee*party(p)})))
+    const eaten=s.orders.flatMap(o=>shares(o).filter(r=>!r.paid&&r.amount&&!o.links?.some(l=>l.name===r.name&&byId(s,l.member)))
+      .map(r=>({kind:'外送費',name:r.name,title:o.shop,date:o.date,amount:r.amount})))
+    return [...seated,...eaten].sort((a,b)=>b.date.localeCompare(a.date))
+  }
+  // Recomputed on every read, so settled, cancelled or submitted bills drop out by themselves.
+  function reminderFor(s,m){
+    const sent=m&&s.reminders.find(r=>r.member===m.id)
+    if(!sent)return null
+    const rows=bills(s,m).filter(b=>!b.paid&&!b.waiting&&sent.refs.includes(b.ref))
+    return rows.length?{sent:sent.sent,rows,total:total(rows)}:null
+  }
+  function remind(s,ids){
+    if(!Array.isArray(ids)||!ids.length)fail('請選擇要提醒的會員。')
+    const targets=dues(s).filter(d=>ids.includes(d.id))
+    if(!targets.length)fail('這些會員目前沒有待付款項。')
+    for(const d of targets){
+      s.reminders=s.reminders.filter(r=>r.member!==d.id)
+      s.reminders.push({member:d.id,sent:now(),refs:d.rows.map(r=>r.ref)})
+    }
+    return targets.length
+  }
+  function submitClaims(s,me,items,a){
+    if(!Array.isArray(items)||!items.length||items.length>200)fail('請選擇要核銷的帳單。')
+    if(new Set(items.map(x=>x?.ref)).size!==items.length)fail('帳單重複，請重新選擇。')
+    if(!['現金','轉帳','LINE Pay','其他'].includes(a.method))fail('請選擇付款方式。')
+    const memo=clean(a.memo||'',150,true),open=bills(s,me)
+    // Check every row before writing any claim, so a batch is all or nothing.
+    const rows=items.map(item=>{
+      const row=open.find(r=>r.ref===item?.ref)
+      if(!row||row.paid||row.waiting||row.amount<=0)fail('此筆帳單已結清、已送審或不屬於你。')
+      if(item.amount!==undefined&&item.amount!==row.amount)fail('帳單金額已更新，請重新核對。')
+      return row
+    })
+    const batch=rows.length>1?{batch:uid()}:{}
+    const claims=rows.map(row=>({id:uid(),author:me.id,name:me.name,ref:row.ref,order:row.order,code:row.code,title:row.title,kind:row.kind,date:row.date,count:row.count||1,amount:row.amount,method:a.method,memo,state:'pending',sent:now(),...batch}))
+    s.claims.unshift(...claims)
+    return claims
+  }
+  function claimedBill(s,request){
+    const r=bills(s,byId(s,request.author)).find(x=>x.ref===request.ref)
     if(!r||r.paid||r.amount!==request.amount)fail('帳目已變動，請退回申請再核對。')
+    return r
+  }
+  function approveClaims(s,me,ids){
+    if(!rights(me.role).money)fail('你沒有此類審核權限。')
+    if(!Array.isArray(ids)||!ids.length||new Set(ids).size!==ids.length)fail('請選擇要核銷的申請。')
+    const claims=ids.map(id=>s.claims.find(c=>c.id===id&&c.state==='pending')||fail('有申請已處理或不存在，請重新核對。'))
+    claims.forEach(c=>claimedBill(s,c))
+    for(const c of claims)processReview(s,me,{kind:'claim',id:c.id,decision:'approved'})
+    return claims.length
+  }
+  function settle(s,request){
+    const r=claimedBill(s,request)
     if(r.kind==='入場費')eventBy(s,r.code).people.find(p=>p.id===r.ref).paid=true
     else s.orders.find(o=>o.id===r.order).paid.push(r.diner)
   }
@@ -315,12 +377,16 @@ function tableDay(){
       return proposal.id
     }
     if(a.type==='claim'){
-      const row=bills(s,me).find(r=>r.ref===a.ref)
-      if(!row||row.paid||row.waiting||row.amount<=0)fail('此筆帳單已結清、已送審或不屬於你。')
-      if(!['現金','轉帳','LINE Pay','其他'].includes(a.method))fail('請選擇付款方式。')
-      if(a.amount!==undefined&&a.amount!==row.amount)fail('帳單金額已更新，請重新核對。')
-      const claim={id:uid(),author:me.id,name:me.name,ref:row.ref,order:row.order,code:row.code,title:row.title,kind:row.kind,date:row.date,count:row.count||1,amount:row.amount,method:a.method,memo:clean(a.memo||'',150,true),state:'pending',sent:now()}
-      s.claims.unshift(claim);return claim.id
+      return submitClaims(s,me,[{ref:a.ref,amount:a.amount}],a)[0].id
+    }
+    if(a.type==='claimMany'){
+      if(Array.isArray(a.items)&&a.items.some(x=>!Number.isSafeInteger(x?.amount)))fail('帳單金額已更新，請重新核對。')
+      return submitClaims(s,me,a.items,a).length
+    }
+    if(a.type==='approveClaims'&&me)return approveClaims(s,me,a.ids)
+    if(a.type==='remind'){
+      if(!rights(me?.role).money)fail('只有屋主可以提醒未繳會員。')
+      return remind(s,a.members)
     }
     if(a.type==='review'&&me)return processReview(s,me,a)
     if(a.type==='acceptRequest'){
@@ -501,7 +567,7 @@ function tableDay(){
     const dinerAliases=s.dinerAliases.filter(x=>me&&x.user===me.id&&byId(s,x.member))
       .map(({id,name,member})=>({id,name,member,display:byId(s,member).name}))
     return {events,admin,dinerAliases,me:me?tag(me):null,caps,orders,reports,contacts:admin||caps.publish||orders.length?s.members.map(m=>({id:m.id,name:m.name})):[],invite:admin?s.invite:'',next:admin?s.next:null,
-      members:admin?s.members.map(tag):[],history:admin?s.history.slice(0,100):[],bills:bills(s,me),
+      members:admin?s.members.map(tag):[],history:admin?s.history.slice(0,100):[],bills:bills(s,me),reminder:reminderFor(s,me),dues:caps.money?dues(s):[],unlinkedDues:caps.money?unlinkedDues(s):[],
       paymentRecords:caps.paymentRead?paymentRecords(s):[],claims:s.claims.filter(c=>caps.money||c.author===me?.id),
       proposals:s.proposals.filter(p=>caps.requests||p.author===me?.id)}
   }

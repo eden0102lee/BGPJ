@@ -1,6 +1,6 @@
 # 揪一桌｜信義桌遊小屋　專案交接
 
-2026-12-29（台北） · BGPJ / TableDay · 本機原始碼 v2.2.4  
+2026-12-29（台北） · BGPJ / TableDay · 本機原始碼 v2.3.0  
 適用對象為接手產品、前後端、測試及部署的 Agent。以下「已實作」表示在這份程式碼中可找到，線上狀態另列。規劃依據為屋主先前提出的需求，技術現況以本機程式與本次測試為準。這份文件是快照，後續請先比對版本。
 
 ## 1. 接手時先做什麼
@@ -17,10 +17,11 @@
 | --- | --- | --- |
 | 活動、場地、會員、候補 | 已實作 | 保持網頁與私訊席次一致 |
 | 訂單匯入、姓名記憶、連結會員 | 已實作 | 保留確認與更正，不因同名誤掛帳 |
-| 個人帳單、申請核銷、屋主審核 | 已實作，逐筆處理 | 尚未接金流或自動查帳 |
+| 個人帳單、申請核銷、屋主審核 | 已實作，可逐筆或多筆處理 | 尚未接金流或自動查帳 |
 | 月收支、上月盈餘與預算 | 已實作 | 外送獨立，跨年與補登須回歸 |
 | LINE 登入、既有會員綁定、私訊 | 程式與模擬測試具備 | 尚未證實正式 HTTPS、真實授權與私訊成功 |
-| 未繳提醒、跨場與外送合併私訊、核銷按鈕 | 已有帳單資料，完整流程待做 | 只提醒未繳者，推送時機與額度待定 |
+| 網頁未繳提醒、多筆核銷 | 已實作（v2.3.0），屋主手動觸發 | 只提醒未繳者，未連結會員另列 |
+| 跨場與外送合併的 LINE 私訊通知 | 尚未實作 | 推送額度待定，沿用網頁的待付計算 |
 | 固定收款入口、許願功能 | 早期需求，尚待設計 | 付款方式、採購流程未定 |
 | GitHub 試用版與共用服務 | 有靜態檔及伺服器程式 | 本次無法確認公開網址、發布版本或持久化部署 |
 
@@ -69,7 +70,7 @@
 | scripts/build.mjs、scripts/validate-artifact.mjs | 合併前端與共享規則、產生離線 HTML、伺服器及測試模組，驗證 default.fetch |
 | tests/club.test.mjs、tests/line.test.mjs | 業務規則、權限、網頁、HTTP、LINE 測試 |
 
-帳本為單一狀態物件，Node 檔案外層為 revision 和 data。events 含 people、waitlist；members 以 id 連結，user 表示登入來源；orders 含 links；dinerAliases 依操作者保存；proposals、claims 存申請；expenses、ratios 存支出及每月比例；next、invite、seen、history 用於編號、邀請、去重與歷史。新增欄位需同步 fresh / upgrade、舊備份讀取、view 和測試。勿把完整帳本回傳每位會員。
+帳本為單一狀態物件，Node 檔案外層為 revision 和 data。events 含 people、waitlist；members 以 id 連結，user 表示登入來源；orders 含 links；dinerAliases 依操作者保存；reminders 每位會員只留最近一次提醒的時間與帳單 ref；proposals、claims 存申請；expenses、ratios 存支出及每月比例；next、invite、seen、history 用於編號、邀請、去重與歷史。新增欄位需同步 fresh / upgrade、舊備份讀取、view 和測試。勿把完整帳本回傳每位會員。
 
 ### HTTP 介面速查
 
@@ -83,7 +84,7 @@
 club / pdf 要求 x-table-user 為 32 位十六進位瀏覽器識別。依情境帶 x-invite、x-line-id-token 或屋主管理的 x-admin。LINE 身分由後端驗證 ID token，請沿用 client/app.js 請求流程。勿記錄憑證。常見 action 如下，欄位以相同版本呼叫端與處理端為準。
 
 - 活動用 propose、acceptRequest、save、attend、leave、waitlist、leaveWaitlist、waitMove、waitApprove、waitRemove、party、linkSeat、cancelEvent。
-- 訂單用 receipt、manual、linkDiners、linkFood、forgetDiner、method、rename、deleteOrder。款項及月報用 claim、review、pay、foodPaid、expense、deleteExpense、ratios。
+- 訂單用 receipt、manual、linkDiners、linkFood、forgetDiner、method、rename、deleteOrder。款項及月報用 claim、claimMany、review、approveClaims、remind、pay、foodPaid、expense、deleteExpense、ratios。
 - 身分用 profile、role、invite、bindLine。bindLine 在 worker 處理。LINE 指令表見 README，常用「活動」「時段 明天」「我的活動」「帳單」「申請核銷 八碼帳單編號 轉帳 備註」「收支」。
 
 ## 5. 執行環境與資料邊界
@@ -115,11 +116,11 @@ node --test tests/club.test.mjs tests/line.test.mjs
 node scripts/validate-artifact.mjs
 ~~~
 
-也可用 npm test（含 pretest 建置）及 npm run validate。2026-12-29 使用 Node 24.24.0 在隔離副本完成 30/30，產物驗證通過。未提供 TEST_RECEIPT，實際 PDF 條件測試未納入。未測真實 LINE、正式資料、公開網址或手機實機。驗證腳本只檢查產物模組入口等，不代表已上線。
+也可用 npm test（含 pretest 建置）及 npm run validate。2026-12-29 使用 Node 24.24.0 在隔離副本完成 30/30，產物驗證通過。未提供 TEST_RECEIPT，實際 PDF 條件測試未納入。未測真實 LINE、正式資料、公開網址或手機實機。驗證腳本只檢查產物模組入口等，不代表已上線。 v2.3.0 另於 Node 18.20.8 完成 36/36，並以瀏覽器走過示範流程。
 
 - GitHub 儲存庫 https://github.com/eden0102lee/BGPJ 。整合基準為 8327601，沿用遠端的 TableDay-Source/TableDay 目錄、單機 HTML 與排除規則。v2.2.4 包含外送姓名配對記憶與既有會員 LINE 綁定。舊交接 ZIP 為歷史快照，日後以 Git 為準。
 - 從最新 main 建立工作分支。修改來源並執行建置、測試與驗證後，連同 TableDay.html 提交。不要手改建置產物。dist、壓縮檔、金鑰、收據與正式帳本不進版控。
-- docs/index.html 保留 v2.2.2 的試用檔，本次未升級 Pages。build 不更新 docs。另行發布時再複製驗證過的離線檔，保留 .nojekyll 並檢查實際頁面。靜態頁面不支援共用帳本與 LINE 登入。
+- docs/index.html 為 v2.2.4 的試用檔，尚不含 v2.3.0 的提醒與多筆核銷。build 不更新 docs。另行發布時再複製驗證過的離線檔，保留 .nojekyll 並檢查實際頁面。靜態頁面不支援共用帳本與 LINE 登入。
 
 ## 8. 建議協作順序與驗收
 
@@ -129,14 +130,14 @@ node scripts/validate-artifact.mjs
 | --- | --- | --- |
 | 1 | 版本與部署，server.mjs、docs、建置流程 | 核對遠端，分清靜態試用與正式入口。用兩台裝置驗證共享與權限，重啟資料仍在 |
 | 2 | LINE 實機，worker/index.js、client/app.js | 新會員邀請、原會員綁定、私訊與網頁同帳、錯誤授權、屋主分權均通過 |
-| 3 | 網頁未繳提醒，core.js、client/app.js | 共用 bills，按會員彙整多場入場與外送，列日期、項目、小計、總計。待審另列，排除已收、已取消與免收；無欠款不提示 |
+| 3（v2.3.0 已完成） | 網頁未繳提醒，core.js、client/app.js | 共用 bills，按會員彙整多場入場與外送，列日期、項目、小計、總計。待審另列，排除已收、已取消與免收；無欠款不提示 |
 | 4 | LINE 個人合併通知與核銷入口 | 每人一則明細與按鈕，登入後只讀本人最新帳單。發送前重查、避免重複、記錄結果，失敗不改付款狀態。用虛構帳號測試，不群發 |
-| 5 | 收款與核銷體驗 | 確認固定收款方式、付款說明與對帳依據。合併通知可先導向逐筆申請；若要一次核銷多筆，另設計部分付款、重送、退回與金額異動處理 |
+| 5 | 收款與核銷體驗 | 確認固定收款方式、付款說明與對帳依據。合併通知可先導向逐筆申請；一次核銷多筆已於 v2.3.0 實作，部分付款仍待設計，並持續留意重送、退回與金額異動處理 |
 | 6 | 許願與回饋 | 早期希望來客提議桌遊或新增物品。先確認可見性、採購狀態與是否連結支出。場地回饋、零食是否另列分類仍待定 |
 
-提醒案例：同一人兩場 100、200 元及外送 145 元，合計 445 元。200 元已送審後，待繳提醒為 245 元，待審 200 元分開顯示。全部結清後不再通知。其他會員即使取得同一連結也不能看到這些明細。這是待開發驗收案例。
+提醒案例：同一人兩場 100、200 元及外送 145 元，合計 445 元。200 元已送審後，待繳提醒為 245 元，待審 200 元分開顯示。全部結清後不再通知。其他會員即使取得同一連結也不能看到這些明細。網頁版已納入 tests/club.test.mjs，LINE 通知仍待開發。
 
-尚待屋主決定通知由人工觸發或排程、多久重提醒、是否一鍵多筆核銷、可接受的主機成本。先做網頁預覽與測試替身可避免誤發。多人協作建議將 core.js 與資料升級交同一負責人整合，前端、LINE、部署分工，先約定 action、回傳欄位及失敗狀態。每次修改補對應測試並記下版本、相容性與回復方式。
+屋主已決定提醒由人工觸發、不排程，並可一次核銷多筆。尚待決定可接受的主機成本。先做網頁預覽與測試替身可避免誤發。多人協作建議將 core.js 與資料升級交同一負責人整合，前端、LINE、部署分工，先約定 action、回傳欄位及失敗狀態。每次修改補對應測試並記下版本、相容性與回復方式。
 
 ## 9. 可直接貼給下一位 Agent
 

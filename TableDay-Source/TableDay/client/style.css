@@ -415,3 +415,18 @@ nav{gap:clamp(10px,1.25vw,21px)}
 .balance .priorNet b{font-size:1.3rem;font-variant-numeric:tabular-nums}
 .balance .priorNet b.danger{color:#bb412e}
 .balance .priorMath{font-size:.88rem;color:var(--muted);margin:5px 0 14px;padding-bottom:14px;border-bottom:1px solid #dee7df}
+
+.dues{margin-bottom:20px}
+.dues details{flex:1;min-width:0;margin-right:auto}
+.dues summary b{display:inline}
+.dues .loose{margin-top:14px;font-size:.92rem;color:var(--muted)}
+.dues .lineitem small,.remind .lineitem small,.pick small{display:block}
+.remind{border-left:4px solid var(--green);margin:22px 0}
+.remind .split{gap:10px}
+.remind .lineitem{margin-left:0}
+.pick~.note .moneybig{margin:0}
+.batchbar{margin-bottom:16px}
+.remind .split:last-child{margin-top:14px}
+.pick{display:flex;align-items:center;gap:11px;padding:12px 0;border-bottom:1px solid var(--line)}
+.pick span{flex:1;min-width:0;overflow-wrap:anywhere}
+.pick input{flex-shrink:0}

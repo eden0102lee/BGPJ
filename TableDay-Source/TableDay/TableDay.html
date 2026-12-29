@@ -424,6 +424,21 @@ nav{gap:clamp(10px,1.25vw,21px)}
 .balance .priorNet b{font-size:1.3rem;font-variant-numeric:tabular-nums}
 .balance .priorNet b.danger{color:#bb412e}
 .balance .priorMath{font-size:.88rem;color:var(--muted);margin:5px 0 14px;padding-bottom:14px;border-bottom:1px solid #dee7df}
+
+.dues{margin-bottom:20px}
+.dues details{flex:1;min-width:0;margin-right:auto}
+.dues summary b{display:inline}
+.dues .loose{margin-top:14px;font-size:.92rem;color:var(--muted)}
+.dues .lineitem small,.remind .lineitem small,.pick small{display:block}
+.remind{border-left:4px solid var(--green);margin:22px 0}
+.remind .split{gap:10px}
+.remind .lineitem{margin-left:0}
+.pick~.note .moneybig{margin:0}
+.batchbar{margin-bottom:16px}
+.remind .split:last-child{margin-top:14px}
+.pick{display:flex;align-items:center;gap:11px;padding:12px 0;border-bottom:1px solid var(--line)}
+.pick span{flex:1;min-width:0;overflow-wrap:anywhere}
+.pick input{flex-shrink:0}
 </style>
 <!--SCRIPT-->
 </head>
@@ -648,6 +663,7 @@ function tableDay(){
   function upgrade(s){
     for(const field of ['members','claims','proposals','history','seen','expenses'])s[field]??=[]
     s.dinerAliases??=[]
+    s.reminders??=[]
     s.ratios??={}
     // Existing narrowly scoped staff are not silently granted wider publishing rights.
     for(const m of s.members){
@@ -795,10 +811,71 @@ function tableDay(){
     }
     return rows.map(r=>({...r,waiting:!!pending(s,r.ref)})).sort((a,b)=>b.date.localeCompare(a.date))
   }
-  function settle(s,request){
-    const m=byId(s,request.author)
-    const r=bills(s,m).find(x=>x.ref===request.ref)
+  const total=rows=>rows.reduce((n,r)=>n+r.amount,0)
+  // Unpaid bills by member. Claims under review are counted apart and never chased.
+  function dues(s){
+    return s.members.map(m=>{
+      const open=bills(s,m).filter(b=>!b.paid),rows=open.filter(b=>!b.waiting),waiting=open.filter(b=>b.waiting)
+      return {id:m.id,name:m.name,rows,total:total(rows),waiting:waiting.length,waitingTotal:total(waiting),reminded:s.reminders.find(r=>r.member===m.id)?.sent||''}
+    }).filter(d=>d.rows.length)
+  }
+  // Money owed under a name with no member account: nobody can be reminded until it is linked.
+  function unlinkedDues(s){
+    const seated=s.events.filter(e=>!e.cancelled&&e.fee).flatMap(e=>e.people.filter(p=>!p.paid&&!p.free&&!actor(s,p.user))
+      .map(p=>({kind:'入場費',name:p.name,title:e.title,date:e.date,amount:e.fee*party(p)})))
+    const eaten=s.orders.flatMap(o=>shares(o).filter(r=>!r.paid&&r.amount&&!o.links?.some(l=>l.name===r.name&&byId(s,l.member)))
+      .map(r=>({kind:'外送費',name:r.name,title:o.shop,date:o.date,amount:r.amount})))
+    return [...seated,...eaten].sort((a,b)=>b.date.localeCompare(a.date))
+  }
+  // Recomputed on every read, so settled, cancelled or submitted bills drop out by themselves.
+  function reminderFor(s,m){
+    const sent=m&&s.reminders.find(r=>r.member===m.id)
+    if(!sent)return null
+    const rows=bills(s,m).filter(b=>!b.paid&&!b.waiting&&sent.refs.includes(b.ref))
+    return rows.length?{sent:sent.sent,rows,total:total(rows)}:null
+  }
+  function remind(s,ids){
+    if(!Array.isArray(ids)||!ids.length)fail('請選擇要提醒的會員。')
+    const targets=dues(s).filter(d=>ids.includes(d.id))
+    if(!targets.length)fail('這些會員目前沒有待付款項。')
+    for(const d of targets){
+      s.reminders=s.reminders.filter(r=>r.member!==d.id)
+      s.reminders.push({member:d.id,sent:now(),refs:d.rows.map(r=>r.ref)})
+    }
+    return targets.length
+  }
+  function submitClaims(s,me,items,a){
+    if(!Array.isArray(items)||!items.length||items.length>200)fail('請選擇要核銷的帳單。')
+    if(new Set(items.map(x=>x?.ref)).size!==items.length)fail('帳單重複，請重新選擇。')
+    if(!['現金','轉帳','LINE Pay','其他'].includes(a.method))fail('請選擇付款方式。')
+    const memo=clean(a.memo||'',150,true),open=bills(s,me)
+    // Check every row before writing any claim, so a batch is all or nothing.
+    const rows=items.map(item=>{
+      const row=open.find(r=>r.ref===item?.ref)
+      if(!row||row.paid||row.waiting||row.amount<=0)fail('此筆帳單已結清、已送審或不屬於你。')
+      if(item.amount!==undefined&&item.amount!==row.amount)fail('帳單金額已更新，請重新核對。')
+      return row
+    })
+    const batch=rows.length>1?{batch:uid()}:{}
+    const claims=rows.map(row=>({id:uid(),author:me.id,name:me.name,ref:row.ref,order:row.order,code:row.code,title:row.title,kind:row.kind,date:row.date,count:row.count||1,amount:row.amount,method:a.method,memo,state:'pending',sent:now(),...batch}))
+    s.claims.unshift(...claims)
+    return claims
+  }
+  function claimedBill(s,request){
+    const r=bills(s,byId(s,request.author)).find(x=>x.ref===request.ref)
     if(!r||r.paid||r.amount!==request.amount)fail('帳目已變動，請退回申請再核對。')
+    return r
+  }
+  function approveClaims(s,me,ids){
+    if(!rights(me.role).money)fail('你沒有此類審核權限。')
+    if(!Array.isArray(ids)||!ids.length||new Set(ids).size!==ids.length)fail('請選擇要核銷的申請。')
+    const claims=ids.map(id=>s.claims.find(c=>c.id===id&&c.state==='pending')||fail('有申請已處理或不存在，請重新核對。'))
+    claims.forEach(c=>claimedBill(s,c))
+    for(const c of claims)processReview(s,me,{kind:'claim',id:c.id,decision:'approved'})
+    return claims.length
+  }
+  function settle(s,request){
+    const r=claimedBill(s,request)
     if(r.kind==='入場費')eventBy(s,r.code).people.find(p=>p.id===r.ref).paid=true
     else s.orders.find(o=>o.id===r.order).paid.push(r.diner)
   }
@@ -927,12 +1004,16 @@ function tableDay(){
       return proposal.id
     }
     if(a.type==='claim'){
-      const row=bills(s,me).find(r=>r.ref===a.ref)
-      if(!row||row.paid||row.waiting||row.amount<=0)fail('此筆帳單已結清、已送審或不屬於你。')
-      if(!['現金','轉帳','LINE Pay','其他'].includes(a.method))fail('請選擇付款方式。')
-      if(a.amount!==undefined&&a.amount!==row.amount)fail('帳單金額已更新，請重新核對。')
-      const claim={id:uid(),author:me.id,name:me.name,ref:row.ref,order:row.order,code:row.code,title:row.title,kind:row.kind,date:row.date,count:row.count||1,amount:row.amount,method:a.method,memo:clean(a.memo||'',150,true),state:'pending',sent:now()}
-      s.claims.unshift(claim);return claim.id
+      return submitClaims(s,me,[{ref:a.ref,amount:a.amount}],a)[0].id
+    }
+    if(a.type==='claimMany'){
+      if(Array.isArray(a.items)&&a.items.some(x=>!Number.isSafeInteger(x?.amount)))fail('帳單金額已更新，請重新核對。')
+      return submitClaims(s,me,a.items,a).length
+    }
+    if(a.type==='approveClaims'&&me)return approveClaims(s,me,a.ids)
+    if(a.type==='remind'){
+      if(!rights(me?.role).money)fail('只有屋主可以提醒未繳會員。')
+      return remind(s,a.members)
     }
     if(a.type==='review'&&me)return processReview(s,me,a)
     if(a.type==='acceptRequest'){
@@ -1113,7 +1194,7 @@ function tableDay(){
     const dinerAliases=s.dinerAliases.filter(x=>me&&x.user===me.id&&byId(s,x.member))
       .map(({id,name,member})=>({id,name,member,display:byId(s,member).name}))
     return {events,admin,dinerAliases,me:me?tag(me):null,caps,orders,reports,contacts:admin||caps.publish||orders.length?s.members.map(m=>({id:m.id,name:m.name})):[],invite:admin?s.invite:'',next:admin?s.next:null,
-      members:admin?s.members.map(tag):[],history:admin?s.history.slice(0,100):[],bills:bills(s,me),
+      members:admin?s.members.map(tag):[],history:admin?s.history.slice(0,100):[],bills:bills(s,me),reminder:reminderFor(s,me),dues:caps.money?dues(s):[],unlinkedDues:caps.money?unlinkedDues(s):[],
       paymentRecords:caps.paymentRead?paymentRecords(s):[],claims:s.claims.filter(c=>caps.money||c.author===me?.id),
       proposals:s.proposals.filter(p=>caps.requests||p.author===me?.id)}
   }
@@ -1460,7 +1541,7 @@ function homeList(){
 function home(){
   const today=onDay(day())
   return `<section class="hero">${scene}<div class="hero-body"><div class="hero-date">${ic('calendar',18)}${dayHeader(day())}</div><h1>今天有 <strong>${today.length}</strong> 場活動</h1><div class="inline">${db.admin?btn('new','新增活動','plus','primary')+btn('import','匯入外送單','receipt','hero2'):db.caps.publish?btn('new','新增活動','plus','primary')+btn('pane:events','開團需求','list','hero2'):btn('new','申請開團','plus','primary')+btn('myrequests','我的申請','list','hero2')}</div></div></section>
-  <div class="columns"><section class="main-col"><div class="section-title"><h2>近期活動</h2><div class="inline tiny"><div class="segments">${['全部','報名中',db.admin?'已額滿':'已報名','已結束'].map(t=>btn('filter:'+t,t,'',filter===t?'active':'')).join('')}</div>${ib('search','search','搜尋活動','search')}</div></div>${showSearch?`<div class="searchrow">${input('query',q,'search','id="query" placeholder="搜尋名稱、編號或日期"')}${ib('search','close','關閉搜尋')}</div>`:''}<div class="elist" id="events">${homeList()}</div></section>
+  ${reminderBanner()}<div class="columns"><section class="main-col"><div class="section-title"><h2>近期活動</h2><div class="inline tiny"><div class="segments">${['全部','報名中',db.admin?'已額滿':'已報名','已結束'].map(t=>btn('filter:'+t,t,'',filter===t?'active':'')).join('')}</div>${ib('search','search','搜尋活動','search')}</div></div>${showSearch?`<div class="searchrow">${input('query',q,'search','id="query" placeholder="搜尋名稱、編號或日期"')}${ib('search','close','關閉搜尋')}</div>`:''}<div class="elist" id="events">${homeList()}</div></section>
   <aside>${calendar()}${summary(today)}</aside></div>`
 }
 function sums(es){
@@ -1506,7 +1587,7 @@ function payments(){
  <h3>本月結餘</h3><div class="moneybig ${r.paid<r.spent?'danger':''}">${cash(r.net)}</div><div class="split"><span>本月實收入場費</span><b>${cash(r.paid)}</b></div><div class="split"><span>本月實際支出</span><b>${cash(r.spent)}</b></div>${db.admin?btn('expense','新增支出','plus','primary wide'):'<p class="hint">公開收支明細，僅屋主可編輯。</p>'}</section></div>`
  const rows=`<div class="ledgergrid"><section class="panel"><div class="split"><h3>支出明細</h3><small>${r.expenses.length} 筆</small></div>${r.expenses.map(x=>`<div class="ledgerrow"><i class="dot cat${x.cat}"></i><div><b>${h(x.label)}</b><small>${x.date} · ${C.categories[x.cat]}</small></div><strong>${cash(x.amount)}</strong>${db.admin?ib('expense:'+x.id,'edit','編輯支出'):''}</div>`).join('')||empty('本月尚無支出','receipt')}</section>
  <section class="panel"><div class="split"><h3>各場入場費</h3><small>實收 / 應收</small></div>${r.income.map(x=>`<div class="ledgerrow"><div><b>${h(x.title)}</b><small>${x.date} · ${x.count} 人 · 每人 ${cash(x.fee)}</small></div><strong>${cash(x.amount)} <small>/ ${cash(x.due)}</small></strong></div>`).join('')||empty('本月尚無活動')}</section></div>`
- return head('收費管理','信義桌遊小屋 · 每月收支公開給會員查看。',datePicker())+summary+rows+readLedger+
+ return head('收費管理','信義桌遊小屋 · 每月收支公開給會員查看。',datePicker())+duesPanel()+summary+rows+readLedger+
  (db.admin?`<div class="split section-title paytitle"><h2>${dateText(focus)} 收費名單</h2><div class="inline">${btn('unpaid',feeFilter?'顯示全部':'只看未收費','filter',feeFilter?'primary small':'outline small')}${btn('export','匯出本月','','outline small')}</div></div>
  <div class="paymentgrid">${es.map(e=>`<section class="panel"><div class="split"><h3>${h(e.title)}</h3>${btn('detail:'+e.code,'新增成員','plus','link')}</div><p>${e.start} – ${e.end} · ${C.seats(e)} 人 · 實收 ${cash(sums([e]).paid)}</p>${e.people.filter(p=>!feeFilter||(!p.free&&!p.paid&&e.fee)).map(p=>payRow(e,p)).join('')||empty(feeFilter?'沒有待收款項':'尚無報名','user')}</section>`).join('')||empty('當天沒有活動。','calendar',btn('new','新增活動','plus','primary'))}</div>`:'')
 }
@@ -1609,19 +1690,60 @@ function linkForm(type,id,k){
  show(type==='memberAdd'?'從會員名單加入':'連結會員',contacts.length?`<form id="linkForm" data-kind="${type}" data-id="${id}" data-k="${k||''}"><p>${o?'「'+h(name)+'」的 '+cash(r.amount)+' 餐費會顯示在所選會員的私人帳單。':p?'連結後，會員可查看及修改這筆報名。':'選擇會員代為報名。'}同名時請核對會員編號。</p>
  <span class="field linkfield">${field('會員',`<select name="member" ${selected?'':'required'}><option value="">${selected?'解除連結':'選擇會員'}</option>${contacts.map(m=>`<option value="${m.id}" ${m.id===value?'selected':''}>${h(m.name)} · ${C.ref(m.id)}</option>`).join('')}</select>`)}</span>${o?rememberDiners:''}<button class="btn primary wide">確認</button></form>`:empty('尚無會員，請先邀請朋友加入。','users'))
 }
+const sumOf=rows=>rows.reduce((n,r)=>n+r.amount,0)
+const billLine=r=>`${r.date} · ${r.kind}${r.count>1?' · 共 '+r.count+' 人':''}`
+function duesPanel(){
+ if(!db.caps.money)return ''
+ const list=db.dues,loose=db.unlinkedDues
+ return `<section class="panel dues"><div class="split"><h3>未繳費提醒</h3>${list.length>1?btn('remind:all','提醒全部 '+list.length+' 人','','outline small'):''}</div>
+ <p class="hint">由你手動提醒，不會自動發送。會員開啟網站時會看到待付明細，不會傳送 LINE 訊息。</p>
+ ${list.map(d=>`<div class="ledgerrow"><details><summary><b>${h(d.name)}</b> <small>${C.ref(d.id)} · ${d.rows.length} 筆待付${d.waiting?' · 另有 '+d.waiting+' 筆待核銷 '+cash(d.waitingTotal):''}${d.reminded?' · 上次提醒 '+h(d.reminded):''}</small></summary>${d.rows.map(r=>`<div class="lineitem"><span>${h(r.title)}<small>${billLine(r)}</small></span><span>${cash(r.amount)}</span></div>`).join('')}</details><strong>${cash(d.total)}</strong>${btn('remind:'+d.id,d.reminded?'再次提醒':'提醒','','soft small','aria-label="提醒 '+h(d.name)+'"')}</div>`).join('')||empty('會員都已繳清或送出核銷。','check')}
+ ${loose.length?`<details class="loose"><summary>另有 ${loose.length} 筆未連結會員，合計 ${cash(sumOf(loose))}，無法提醒</summary>${loose.map(r=>`<div class="lineitem"><span>${h(r.name)} · ${h(r.title)}<small>${billLine(r)}</small></span><span>${cash(r.amount)}</span></div>`).join('')}</details>`:''}</section>`
+}
+function reminderBanner(){
+ const r=db.reminder
+ if(!r)return ''
+ return `<section class="panel remind" role="status"><div class="split"><h3>屋主提醒你有 ${r.rows.length} 筆款項待付</h3><b>${cash(r.total)}</b></div>
+ ${r.rows.map(x=>`<div class="lineitem"><span>${h(x.title)}<small>${billLine(x)}</small></span><span>${cash(x.amount)}</span></div>`).join('')}
+ <div class="split"><small>${h(r.sent)} 提醒</small>${btn('claimMany:reminder','我已付款，申請核銷','check','primary small')}</div></section>`
+}
+const pickRow=(value,amount,title,detail,on)=>`<label class="check pick"><input type="checkbox" name="pick" data-pick value="${h(value)}" data-amount="${amount}" ${on?'checked':''}><span><b>${title}</b><small>${detail}</small></span><strong>${cash(amount)}</strong></label>`
+const pickTotal=rows=>`<p class="split note"><span>已選 <b data-picked>${rows.length}</b> 筆</span><strong class="moneybig" data-pickedtotal>${cash(sumOf(rows))}</strong></p>`
+const picked=form=>[...form.querySelectorAll('[data-pick]')].filter(el=>el.checked)
+function syncPicks(form){
+ const on=picked(form)
+ form.querySelector('[data-picked]').textContent=on.length
+ form.querySelector('[data-pickedtotal]').textContent=cash(on.reduce((n,el)=>n+Number(el.dataset.amount),0))
+ form.querySelector('button.primary').disabled=!on.length
+}
+const payFields=()=>`${field('已使用的付款方式','<select name="method" required><option value="">請選擇</option>'+opts(['轉帳','現金','LINE Pay','其他'],'')+'</select>','fullrow')}
+ ${field('付款備註（選填）','<textarea rows="3" name="memo" maxlength="150" placeholder="例如：轉帳末五碼、交給誰或付款時間。請勿填寫完整卡號。"></textarea>','fullrow')}`
+function claimManyForm(source){
+ const rows=source==='reminder'?db.reminder?.rows||[]:db.bills.filter(b=>!b.paid&&!b.waiting)
+ if(!rows.length)throw Error('目前沒有待付款項。')
+ show('一次核銷多筆',`<form id="claimManyForm" class="formgrid"><p class="hint fullrow">只勾選你已付款的項目。</p><div class="fullrow">${rows.map(r=>pickRow(r.ref,r.amount,h(r.title),billLine(r),true)).join('')}${pickTotal(rows)}</div>
+ ${payFields()}
+ <p class="hint fullrow">大師玩家確認後才會標記為已收款。</p><button class="btn primary fullrow">送出核銷申請</button></form>`)
+}
+// A batch opens preselected. Otherwise nothing is ticked, so each payment is checked on purpose.
+function approveManyForm(batch=''){
+ const rows=db.claims.filter(c=>c.state==='pending'&&(!batch||c.batch===batch))
+ if(!rows.length)throw Error('這些申請已處理。')
+ show('批次確認收款',`<form id="approveManyForm"><p class="hint">請先核對實際收到的款項，只勾選已收到的項目。</p>${rows.map(r=>pickRow(r.id,r.amount,h(r.name)+' · '+h(r.title),billLine(r)+' · '+h(r.method)+(r.memo?' · '+h(r.memo):''),!!batch)).join('')}${pickTotal(batch?rows:[])}
+ <button class="btn primary wide" ${batch?'':'disabled'}>已確認收款，完成核銷</button></form>`)
+}
 function claimForm(id){
  const r=db.bills.find(r=>r.ref===id&&!r.paid&&!r.waiting)
  if(!r)throw Error('這筆款項無法申請核銷。')
  show('申請付款核銷',`<form id="claimForm" class="formgrid">${input('ref',id,'hidden')}${input('amount',r.amount,'hidden')}
  <div class="fullrow note"><b>${h(r.title)} · ${r.kind}${r.count>1?" · 共 "+r.count+" 人":""}</b><p>${r.date}</p><strong class="moneybig">${cash(r.amount)}</strong></div>
- ${field('已使用的付款方式','<select name="method" required><option value="">請選擇</option>'+opts(['轉帳','現金','LINE Pay','其他'],'')+'</select>','fullrow')}
- ${field('付款備註（選填）','<textarea rows="3" name="memo" maxlength="150" placeholder="例如：轉帳末五碼、交給誰或付款時間。請勿填寫完整卡號。"></textarea>','fullrow')}
+ ${payFields()}
  <p class="hint fullrow">確認你已付款再送出。大師玩家確認後才會標記為已收款。</p><button class="btn primary fullrow">送出核銷申請</button></form>`)
 }
 function myPage(){
  const sum=rs=>cash(rs.reduce((s,x)=>s+x.amount,0))
  const bills=db.bills, due=bills.filter(b=>!b.paid&&!b.waiting)
- return head('我的帳單','入場費與已連結給你的餐費，僅顯示個人帳目。',btn('myrequests','我的申請','list','outline'))+
+ return head('我的帳單','入場費與已連結給你的餐費，僅顯示個人帳目。',(due.length>1?btn('claimMany','一次核銷多筆','check','primary'):'')+btn('myrequests','我的申請','list','outline'))+reminderBanner()+
  metrics([['待付款',sum(due)],['待核銷',sum(bills.filter(b=>b.waiting))],['已確認',sum(bills.filter(b=>b.paid))],['帳單總額',sum(bills)]])+
  `<div class="columns"><div class="elist">${bills.map(b=>{
    const recent=db.claims.find(x=>x.ref===b.ref)
@@ -1635,10 +1757,12 @@ function requestCard(row,mine=false){
  const proposal=!!row.event,e=row.event,kind=proposal?'proposal':'claim'
  const pending=row.state==='pending',self=db.me?.id===row.author
  const label=row.state==='approved'&&!proposal?'已核銷':pending&&!proposal?'待核銷':proposal&&pending?'待承接':proposal&&row.state==='approved'?'已開團':C.stateName[row.state]
+ const mates=pending&&row.batch?db.claims.filter(c=>c.state==='pending'&&c.batch===row.batch):[]
  const overlap=pending&&proposal?C.conflict({events:db.events},e):null
  return `<article class="panel requestcard"><div class="split"><div class="inline">${ic(proposal?'calendar':'wallet')}<h3>${h(e?.title||row.title)}</h3></div><span class="tag ${pending?'full':row.state==='approved'?'open':''}">${label}</span></div>
  <div class="byline">${avatar(row.name,0)}<b>${h(row.name)}</b> <small>${row.sent} 送出</small></div>
  ${proposal?`<p>${C.venue} · ${e.date} · ${e.start} – ${e.end}</p><p>上限 ${e.cap} 人 · ${cash(e.fee)} / 人</p>${e.note?'<p class="note">'+h(e.note)+'</p>':''}`:`<p>${row.date} · ${row.kind}${row.count>1?" · "+row.count+" 人":""} · ${h(row.method)} · <b>${cash(row.amount)}</b></p>${row.memo?'<p class="note">'+h(row.memo)+'</p>':''}`}
+ ${mates.length>1?`<div class="split"><small>同批送出 ${mates.length} 筆 · 合計 ${cash(sumOf(mates))}</small>${db.caps.money&&!mine?btn('approveMany:'+row.batch,'核對整批','','link'):''}</div>`:''}
  ${overlap?'<p class="danger">時段與 #'+overlap.code+' 重疊，需重新選擇時間。</p>':''}
  ${pending?`<div class="reviewactions inline">${self?btn('withdraw:'+kind+':'+row.id,'撤回申請','','outline small'):proposal&&db.caps.requests?(db.admin?btn('reject:'+kind+':'+row.id,'退回','','outline small'):'')+btn('acceptRequest:'+row.id,'承接開團','check','primary small',overlap?'disabled':''):db.caps.money?btn('reject:'+kind+':'+row.id,'退回','','outline small')+btn('approve:'+kind+':'+row.id,'確認收款','check','primary small'):''}</div>`:
  `<div class="decision"><small>${h(row.reviewer)} · ${row.decided}</small>${row.reason?'<p>退回原因 · '+h(row.reason)+'</p>':''}
@@ -1657,7 +1781,7 @@ function reviewPage(){
  const body=reviewPane==='events'?e:reviewPane==='money'?f:past
  return head(db.admin?'審核中心':'開團需求',roleName()+' · '+(open.length?'有 '+open.length+' 筆申請等你確認。':'目前沒有待處理的申請。'),db.admin?btn('share','邀請朋友','share','outline'):btn('myrequests','我的申請','list','outline'))+
  `<div class="reviewtabs">${options.map(([id,title,n])=>btn('pane:'+id,title+(n?' <small>'+n+'</small>':''),'',reviewPane===id?'active':'')).join('')}</div>`+
- (reviewPane==='members'?members():`<div class="paymentgrid">${body.map(r=>requestCard(r)).join('')||empty(reviewPane==='log'?'尚無審核紀錄。':'目前沒有需要處理的申請。','check')}</div>`)
+ (reviewPane==='members'?members():`${reviewPane==='money'&&f.length>1?'<p class="batchbar">'+btn('approveMany','批次確認收款','check','outline')+'</p>':''}<div class="paymentgrid">${body.map(r=>requestCard(r)).join('')||empty(reviewPane==='log'?'尚無審核紀錄。':'目前沒有需要處理的申請。','check')}</div>`)
 }
 function members(){
  return `<div class="columns"><section class="panel"><h3>會員名單</h3><p class="hint">指派權限前請核對會員編號。變更後立即生效。</p>
@@ -1956,6 +2080,14 @@ async function action(act,el){
  }break
  case 'backup':download('揪一桌_'+day()+'.json',JSON.stringify(raw||{events:db.events,orders:db.orders,next:db.next,claims:db.claims,proposals:db.proposals,reports:db.reports,members:db.members},null,2),'application/json');break
  case 'claim':claimForm(id);break
+ case 'claimMany':claimManyForm(id);break
+ case 'approveMany':approveManyForm(id);break
+ case 'remind':{
+  const list=db.dues.filter(d=>id==='all'||d.id===id)
+  if(!list.length)throw Error('目前沒有待付款項。')
+  if(confirm('提醒 '+(list.length>1?list.length+' 位會員':list[0].name)+'，待付合計 '+cash(list.reduce((n,d)=>n+d.total,0))+'？\n會員開啟網站時會看到，不會傳送 LINE 訊息。'))notice('已提醒 '+await update({type:'remind',members:list.map(d=>d.id)})+' 位會員。')
+  break
+ }
  case 'myrequests':myRequests();break
  case 'pane':reviewPane=id;goto(4);break
  case 'reviewMoney':reviewPane='money';goto(4);break
@@ -2040,6 +2172,11 @@ async function submit(form,submitter){
    detail(code);notice(type==='waitlist'?'已加入候補。':type==='join'?'已完成報名。':'已更新報名資料。');break
  }
  case 'claimForm':await update({type:'claim',ref:v.ref,amount:+v.amount,method:v.method,memo:v.memo});goto(5);notice('已送出，等候核銷。');break
+ case 'claimManyForm':{
+  const n=await update({type:'claimMany',items:picked(form).map(el=>({ref:el.value,amount:+el.dataset.amount})),method:v.method,memo:v.memo})
+  goto(5);notice('已送出 '+n+' 筆，等候核銷。');break
+ }
+ case 'approveManyForm':{const n=await update({type:'approveClaims',ids:picked(form).map(el=>el.value)});close();notice('已核銷 '+n+' 筆，收款紀錄已更新。');break}
  case 'decisionForm':await update({type:'review',...v});close();notice(v.decision==='rejected'?'已退回。':v.kind==='claim'?'已核銷，收款紀錄已更新。':'已核准，活動已開放報名。');break
  case 'partyForm':await update({type:'party',code,person:form.dataset.person,extra:Number(v.count)-1});detail(code);break
  case 'expenseForm':await update({type:'expense',id:v.id,date:v.date,cat:C.categories.indexOf(v.category),label:v.label,amount:Math.round(+v.amount*100)});goto(2,v.date);notice('已更新支出與本月結餘。');break
@@ -2073,6 +2210,7 @@ document.addEventListener('click',ev=>{
 })
 document.addEventListener('submit',ev=>{ev.preventDefault();guard(()=>submit(ev.target,ev.submitter))})
 document.addEventListener('input',ev=>{if(ev.target.id==='query'){q=ev.target.value;$('#events').innerHTML=homeList()}})
+document.addEventListener('change',ev=>{if(ev.target.matches('[data-pick]'))syncPicks(ev.target.form)})
 document.addEventListener('change',ev=>guard(async()=>{
  const el=ev.target,v=el.value
  if(el.id==='focus'||el.id==='recent'){if(C.validDate(v))goto(page,v)}
