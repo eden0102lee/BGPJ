@@ -25,7 +25,17 @@ const input=(name,value='',type='text',extra='')=>`<input type="${type}" name="$
 const opts=(arr,value)=>arr.map(v=>`<option ${v===value?'selected':''} value="${h(v)}">${h(v)}</option>`).join('')
 const empty=(t,icon='calendar',cta='')=>`<div class="empty">${ic(icon,32)}<span>${t}</span>${cta}</div>`
 function notice(text){toast.textContent=text;toast.classList.add('show');clearTimeout(timer);timer=setTimeout(()=>toast.classList.remove('show'),3500)}
-function problem(e){let el=$('#issue');if(el){el.textContent=e.message||e;el.hidden=false;el.scrollIntoView({block:'nearest'})}else notice(e.message||e)}
+let networkStale=false,refreshInFlight=false
+function syncNetworkStatus(){
+ if(!HOSTED)return
+ const el=$('#network-status')
+ if(!el)return
+ const message=[waiting?'處理中，請稍候；請勿重複送出。':'',db&&networkStale?'目前無法更新，畫面可能不是最新資料。網路恢復後會重新讀取。':''].filter(Boolean).join(' ')
+ if(el.textContent!==message)el.textContent=message
+ el.hidden=!message
+}
+function setNetworkStale(value){networkStale=value;syncNetworkStatus()}
+function problem(e){let el=$('#issue');if(el){el.textContent=e.message||e;el.hidden=false;el.scrollIntoView({block:'nearest'});el.focus?.({preventScroll:true})}else notice(e.message||e)}
 async function request(a,pdf=false){
   if(HOSTED)return hostedRequest(a)
   const idToken=lineRequested&&lineSdk?.getIDToken()
@@ -55,7 +65,7 @@ async function update(action){
     storage.put(mode,temp);raw=temp;db=C.view(raw,activeUser(),!asFriend)
   }else{
     const data=await request(action)
-    db=live=data;out=data.result
+    db=live=data;out=data.result;if(HOSTED)setNetworkStale(false)
   }
   render()
   return out
@@ -65,7 +75,7 @@ function show(title,body,key='',className=''){
   modal=key||'dialog';document.body.classList.add('locked')
   const old=$('.modalbody')?.scrollTop||0,oldKey=layer.dataset.key
   layer.dataset.key=modal
-  layer.innerHTML=`<div class="shade"><section role="dialog" aria-modal="true" aria-labelledby="modal-title" class="modal ${className}"><div class="modalhead"><h2 id="modal-title">${title}</h2>${ib('close','close','關閉')}</div><div class="modalbody"><div class="issue" id="issue" hidden></div>${body}</div></section></div>`
+  layer.innerHTML=`<div class="shade"><section role="dialog" aria-modal="true" aria-labelledby="modal-title" class="modal ${className}"><div class="modalhead"><h2 id="modal-title">${title}</h2>${ib('close','close','關閉')}</div><div class="modalbody"><div class="issue" id="issue" role="alert" aria-live="assertive" tabindex="-1" hidden></div>${body}</div></section></div>`
   const auto=layer.querySelector('[autofocus]')||layer.querySelector('button')
   auto?.focus({preventScroll:true})
   if(oldKey===modal)$('.modalbody').scrollTop=old
@@ -80,37 +90,56 @@ function navPages(){
 function trialSwitch(id='trial'){
   return `<label class="trialSwitch">${avatar('',asFriend?who:1)}<select aria-label="切換模擬 LINE 身分" id="${id}"><option value="-1">大師玩家</option>${personas.map((n,i)=>`<option value="${i}" ${asFriend&&i===who?'selected':''}>${h(n)} · ${C.roles[C.actor(raw,'sim-'+i)?.role]||'一般玩家'}</option>`).join('')}</select></label>`
 }
+// The offline 'live' key is historical; it is a browser-only ledger, not the hosted site.
+const productionURL='https://tableday.xinyi-boardgame.workers.dev/'
+const offlineMode=()=>mode==='demo'?'示範資料':'本機空白帳本'
+const productionLink=style=>`<a class="btn ${style} offline-link" href="${productionURL}" target="_blank" rel="noopener noreferrer">前往正式站 ↗</a>`
+function offlineNotice(){
+ return `<section class="offline-notice" aria-label="本機試用資料"><div class="wrap"><div><b>本機試用資料 · 不會同步</b><small>${offlineMode()} · v${h(APP_VERSION)}</small><p>資料只存在此瀏覽器，開啟正式站不會自動搬移試用資料。</p></div>${productionLink('outline small')}</div></section>`
+}
 function header(){
   const count=C.queue(db).length
   return `<header><div class="bar wrap"><button data-act="page:0" class="brand">${logo}<span><b>揪一桌</b><small>${C.venue}</small></span></button><nav aria-label="主要選單" class="${navPages().length>6?'many':''}">${navPages().map(i=>`<button data-act="page:${i}" class="tab ${page===i?'on':''}" aria-current="${page===i?'page':'false'}">${ic(symbols[i],19)}${i===4&&!db.admin?'開團需求':tabs[i]}${i===4&&count?'<sup>'+count+'</sup>':''}</button>`).join('')}</nav><div class="user">${raw?btn('chat','<span>LINE 私訊</span>','line','linebtn','aria-label="LINE 模擬私訊"'):HOSTED&&db.admin?'<a class="btn outline small adminlink" href="/admin">後台</a>':''}<button data-act="account" class="account" aria-label="我的空間">${avatar('',asFriend?who:1)}<span>${h(db.me?.name||'我的空間')} · ${h(roleName())}</span>${ic('down',16)}</button></div></div></header>
+  ${OFFLINE?offlineNotice():''}
   ${!raw&&db.lineTest?'<section class="trialbar"><div class="wrap split"><b>LINE 單人測試 · 獨立測試帳本</b><span>僅回覆指定帳號的私訊</span></div></section>':''}
   ${raw&&mode==='demo'?`<section class="trialbar"><div class="wrap split"><div class="inline"><b>示範模式</b><span>切換 LINE 身分，試跑報名、送審與核銷</span></div>${trialSwitch()}</div></section>`:''}`
 }
+// Start-date lists remain the basis of fee dates and meal attribution. The venue calendar
+// instead includes an event's occupied portion on the following day.
 const onDay=d=>sorted(db.events.filter(e=>!e.cancelled&&e.date===d))
+const venueOnDay=d=>sorted(C.during(db.events.filter(e=>!e.cancelled),d))
 const event=code=>db.events.find(e=>e.code===code)
 const order=id=>db.orders.find(o=>o.id===id)
-function badge(e){const t=status(e);return `<span class="tag ${t==='報名中'?'open':t==='已額滿'?'full':''}">${t}</span>`}
+const displayEventStatus=e=>e.closed&&status(e)!=='已結束'&&status(e)!=='已取消'?'已截止':status(e)
+function badge(e){const t=displayEventStatus(e);return `<span class="tag ${t==='報名中'?'open':t==='已額滿'?'full':''}">${t}</span>`}
 function card(e){
   const mine=e.people.find(x=>x.mine)
-  return `<article class="event" data-act="detail:${e.code}"><div class="cover">${art(e.art)}</div><div class="event-body"><div class="event-title"><h3>${h(e.title)}</h3>${badge(e)}</div><div class="meta">${ic('calendar',17)}<span>${e.date===day()?'今天，':e.date===plus(day(),1)?'明天，':e.date<day()&&status(e)!=='已結束'?'進行中，':''}${dateText(e.date)}<span class="gap"></span>${C.span(e,' – ')}</span></div><div class="meta">${ic('pin',17)}${h(e.place)}<span class="pipe"></span>${ic('coin',17)}${e.fee?cash(e.fee)+' / 人':'免費'}</div><div class="people"><div class="stack">${e.people.slice(0,4).map((p,i)=>avatar(p.name,i+(+e.code%3))).join('')}${C.seats(e)>Math.min(4,e.people.length)?`<span>+${C.seats(e)-Math.min(4,e.people.length)}</span>`:''}</div><span><b>${C.seats(e)}</b> / ${e.cap} 人</span></div></div>${btn((!db.admin&&!mine&&status(e)==='報名中'?'participate:':'detail:')+e.code,e.manage?'管理活動':mine?'我的報名':e.waitPosition?'候補中':status(e)==='報名中'?'參加':'活動詳情','','outline manage')}</article>`
+  return `<article class="event"${e.cancelled?'':' data-act="detail:'+e.code+'"'}><div class="cover">${art(e.art)}</div><div class="event-body"><div class="event-title"><h3>${h(e.title)}</h3>${badge(e)}</div><div class="meta">${ic('calendar',17)}<span>${e.date===day()?'今天，':e.date===plus(day(),1)?'明天，':e.date<day()&&!e.cancelled&&status(e)!=='已結束'?'進行中，':''}${dateText(e.date)}<span class="gap"></span>${C.span(e,' – ')}</span></div><div class="meta">${ic('pin',17)}${h(e.place)}<span class="pipe"></span>${ic('coin',17)}${e.fee?cash(e.fee)+' / 人':'免費'}</div><div class="people"><div class="stack">${e.people.slice(0,4).map((p,i)=>avatar(p.name,i+(+e.code%3))).join('')}${C.seats(e)>Math.min(4,e.people.length)?`<span>+${C.seats(e)-Math.min(4,e.people.length)}</span>`:''}</div><span>${e.cancelled?'原報名 ':''}<b>${C.seats(e)}</b> / ${e.cap} 人</span></div></div>${e.cancelled?'<span class="manage tag">取消紀錄</span>':btn((!db.admin&&!mine&&status(e)==='報名中'?'participate:':'detail:')+e.code,e.manage?'管理活動':mine?'我的報名':e.waitPosition?'候補中':status(e)==='報名中'?'參加':'活動詳情','','outline manage')}</article>`
 }
 function calendar(){
   const d=month+'-01',first=new Date(d).getUTCDay(),t=new Date(d),num=new Date(Date.UTC(t.getUTCFullYear(),t.getUTCMonth()+1,0)).getUTCDate()
   const cells=Array.from({length:Math.ceil((num+first)/7)*7},(_,i)=>{
-    const v=plus(d,i-first),es=onDay(v)
+    const v=plus(d,i-first),es=venueOnDay(v)
     return `<button data-act="date:${v}" class="date ${v===focus?'focus':''} ${v===day()?'today':''} ${v.slice(0,7)!==month?'out':''}" aria-label="${v}，${es.length} 場活動"><span>${Number(v.slice(-2))}</span><i>${es.slice(0,3).map(e=>`<em class="${C.seats(e)>=e.cap?'gold':''}"></em>`).join('')}</i></button>`
   }).join('')
   return `<section class="panel calendar"><div class="split"><h3>${t.getUTCFullYear()} 年 ${t.getUTCMonth()+1} 月</h3><div class="inline tiny">${ib('month:-1','left','上個月')}${btn('today','今天','','todaybtn')}${ib('month:1','right','下個月')}</div></div><div class="grid7 week">${[...'日一二三四五六'].map(d=>'<span>'+d+'</span>').join('')}</div><div class="grid7">${cells}</div><div class="legend"><span><em></em>有活動</span><span><em class="gold"></em>已額滿</span></div></section>`
 }
 function homeList(){
-  const es=sorted(db.events).filter(e=>!e.cancelled&&(filter==='已結束'?status(e)==='已結束':filter==='全部'?e.date>=day()||status(e)!=='已結束':filter==='已報名'?e.people.some(p=>p.mine):status(e)===filter)).filter(e=>(e.title+' '+e.place+' '+e.code+' '+e.date).toLowerCase().includes(q.toLowerCase()))
+  let es=sorted(db.events).filter(e=>filter==='我的活動'?(e.people.some(p=>p.mine)||e.waitPosition>0):!e.cancelled&&(filter==='已結束'?status(e)==='已結束':filter==='全部'?e.date>=day()||status(e)!=='已結束':displayEventStatus(e)===filter)).filter(e=>(e.title+' '+e.place+' '+e.code+' '+e.date).toLowerCase().includes(q.toLowerCase()))
+  if(filter==='我的活動'){
+    // Use the same Taipei-time, overnight-aware status as the rest of the site.
+    // Future/ongoing reservations and waitlists come first, then the latest available own history.
+    const upcoming=[],history=[]
+    for(const e of es)(['已結束','已取消'].includes(status(e))?history:upcoming).push(e)
+    es=[...upcoming,...history.reverse()]
+  }
   return es.length?es.slice(0,more?9999:6).map(card).join('')+(es.length>6&&!more?btn('more','查看更多活動','','soft wide'):''):empty('目前沒有符合的活動','calendar',db.caps.publish?btn('new','新增活動','plus','primary'):'')
 }
 function home(){
-  const today=onDay(day())
+  const today=venueOnDay(day())
   return `<section class="hero">${scene}<div class="hero-body"><div class="hero-date">${ic('calendar',18)}${dayHeader(day())}</div><h1>今天有 <strong>${today.length}</strong> 場活動</h1><div class="inline">${db.admin?btn('new','新增活動','plus','primary')+btn('import','匯入外送單','receipt','hero2'):db.caps.publish?btn('new','新增活動','plus','primary')+btn('pane:events','開團需求','list','hero2'):btn('new','申請開團','plus','primary')+btn('myrequests','我的申請','list','hero2')}</div></div></section>
-  ${reminderBanner()}<div class="columns"><section class="main-col"><div class="section-title"><h2>近期活動</h2><div class="inline tiny"><div class="segments">${['全部','報名中',db.admin?'已額滿':'已報名','已結束'].map(t=>btn('filter:'+t,t,'',filter===t?'active':'')).join('')}</div>${ib('search','search','搜尋活動','search')}</div></div>${showSearch?`<div class="searchrow">${input('query',q,'search','id="query" placeholder="搜尋名稱、編號或日期"')}${ib('search','close','關閉搜尋')}</div>`:''}<div class="elist" id="events">${homeList()}</div></section>
-  <aside>${calendar()}${summary(today)}</aside></div>`
+  ${reminderBanner()}<div class="columns"><section class="main-col"><div class="section-title"><h2>近期活動</h2><div class="inline tiny"><div class="segments">${['全部','報名中',db.admin?'已額滿':'我的活動','已結束'].map(t=>btn('filter:'+t,t,'',filter===t?'active':'')).join('')}</div>${ib('search','search','搜尋活動','search')}</div></div>${showSearch?`<div class="searchrow">${input('query',q,'search','id="query" placeholder="搜尋名稱、編號或日期"')}${ib('search','close','關閉搜尋')}</div>`:''}<div class="elist" id="events">${homeList()}</div></section>
+  <aside>${calendar()}${summary(onDay(day()))}</aside></div>`
 }
 function sums(es){
  const p=es.flatMap(e=>e.people.map(x=>({...x,fee:x.free?0:e.fee*C.party(x)})))
@@ -126,7 +155,7 @@ function datePicker(){
  return `<div class="datepick inline">${ib('shift:-1','left','前一天')}${input('focus',focus,'date','aria-label="日期" id="focus"')}${ib('shift:1','right','後一天')}${btn('today','今天','','outline')}</div>`
 }
 function schedule(){
-  const events=sorted(C.during(db.events.filter(e=>!e.cancelled),focus))
+  const events=venueOnDay(focus)
   const places=[C.venue]
   return head('場地時段',C.venue+' · 顯示已發布的活動。',btn('new',db.caps.publish?'新增活動':'申請開團','plus','primary'))+`<div class="columns schedule"><section class="panel"><div class="split schedule-date"><h3>${dayHeader(focus)}</h3>${datePicker()}</div><div class="ruler">${['00','04','08','12','16','20','24'].map(t=>'<span>'+t+'</span>').join('')}</div>${places.map(p=>{
     const list=events.filter(e=>e.place===p)
@@ -141,8 +170,25 @@ function payRow(e,p,remove=false){
  return `<div class="payrow">${avatar(p.name,e.people.indexOf(p))}<div class="pname"><b>${h(p.name)}${p.extra?" +"+p.extra:""}</b>${remove&&!p.paid&&!p.waiting?btn("party:"+e.code+":"+p.id,"參加 "+C.party(p)+" 人","","link editparty"):""}${schedule?'<small>'+schedule+'</small>':''}${remove&&p.manual?btn('seatLink:'+e.code+':'+p.id,'連結會員','','link'):''}</div><span>${p.free?'免收':cash(e.fee*C.party(p))}</span>${fee}${remove&&!p.waiting&&!p.paid?ib('remove:'+e.code+':'+p.id,'close','移除 '+p.name):''}</div>`
 }
 function metrics(items){return `<div class="metrics">${items.map(([t,n])=>`<div><span>${t}</span><strong>${n}</strong></div>`).join('')}</div>`}
-function report(){
- return db.reports[focus.slice(0,7)]||C.monthReport(C.upgrade(C.fresh()),focus.slice(0,7))
+const monthlyReport=venueReportTools(C.categories)
+let reportCompareMonth=''
+function report(selected=focus.slice(0,7)){
+ return db.reports[selected]||C.monthReport(C.upgrade(C.fresh()),selected)
+}
+function reportSelection(r=report()){
+ const choice=monthlyReport.selection(db.reports,r,reportCompareMonth)
+ return {...choice,prior:choice.selected?report(choice.selected):null}
+}
+function reportComparisonPanel(r){
+ const {months,selected,prior}=reportSelection(r)
+ const value=n=>Number.isSafeInteger(n)?cash(n):'—',delta=n=>n===null?'—':n>0?'+'+cash(n):n<0?'−'+cash(-n):cash(0)
+ return `<section class="panel reportCompare"><div class="split reportCompareHead"><div><h3>月份收支比較</h3><p class="hint">以選定月份對照較早月份；僅統計小屋入場費與支出，外送另計。</p></div><div class="inline">${months.length?`<label class="field"><span>比較月份</span><select id="reportCompare" aria-label="比較月份">${opts(months,selected)}</select></label>`:''}${btn('exportPublicReport','下載公開月報 CSV','','outline small')}</div></div>
+ ${prior?`<table class="reportCompareTable" aria-label="公開月份收支比較"><thead><tr><th scope="col">項目</th><th scope="col">${h(r.month)}</th><th scope="col">${h(prior.month)}</th><th scope="col">差額</th></tr></thead><tbody>${monthlyReport.comparison(r,prior).map(x=>`<tr><th scope="row">${h(x.label)}</th><td>${value(x.current)}</td><td>${value(x.previous)}</td><td>${delta(x.difference)}</td></tr>`).join('')}</tbody></table>`:'<p class="hint">目前沒有可比較的更早月份，仍可下載選定月份。</p>'}
+ <p class="hint">差額＝選定月份減比較月份。CSV 包含選定及比較月份的整體收支和三類預算分配，不含個人付款紀錄或支出細項。</p></section>`
+}
+function exportPublicReport(){
+ const r=report(),{prior}=reportSelection(r)
+ download('小屋公開月報_'+r.month+(prior?'_對比_'+prior.month:'')+'.csv',monthlyReport.csv(r,prior),'text/csv;charset=utf-8')
 }
 function payments(){
  const es=onDay(focus),r=report(),[a,b]=r.ratios
@@ -156,7 +202,7 @@ function payments(){
  <h3>本月結餘</h3><div class="moneybig ${r.paid<r.spent?'danger':''}">${cash(r.net)}</div><div class="split"><span>本月實收入場費</span><b>${cash(r.paid)}</b></div><div class="split"><span>本月實際支出</span><b>${cash(r.spent)}</b></div>${db.admin?btn('expense','新增支出','plus','primary wide'):'<p class="hint">公開收支明細，僅屋主可編輯。</p>'}</section></div>`
  const rows=`<div class="ledgergrid"><section class="panel"><div class="split"><h3>支出明細</h3><small>${r.expenses.length} 筆</small></div>${r.expenses.map(x=>`<div class="ledgerrow"><i class="dot cat${x.cat}"></i><div><b>${h(x.label)}</b><small>${x.date} · ${C.categories[x.cat]}</small></div><strong>${cash(x.amount)}</strong>${db.admin?ib('expense:'+x.id,'edit','編輯支出'):''}</div>`).join('')||empty('本月尚無支出','receipt')}</section>
  <section class="panel"><div class="split"><h3>各場入場費</h3><small>實收 / 應收</small></div>${r.income.map(x=>`<div class="ledgerrow"><div><b>${h(x.title)}</b><small>${x.date} · ${x.count} 人 · 每人 ${cash(x.fee)}</small></div><strong>${cash(x.amount)} <small>/ ${cash(x.due)}</small></strong></div>`).join('')||empty('本月尚無活動')}</section></div>`
- return head('收費管理','信義桌遊小屋 · 每月收支公開給會員查看。',datePicker())+duesPanel()+summary+rows+readLedger+
+ return head('收費管理','信義桌遊小屋 · 每月收支公開給會員查看。',datePicker())+duesPanel()+summary+reportComparisonPanel(r)+rows+readLedger+
  (db.admin?`<div class="split section-title paytitle"><h2>${dateText(focus)} 收費名單</h2><div class="inline">${btn('unpaid',feeFilter?'顯示全部':'只看未收費','filter',feeFilter?'primary small':'outline small')}${btn('export','匯出本月','','outline small')}</div></div>
  <div class="paymentgrid">${es.map(e=>`<section class="panel"><div class="split"><h3>${h(e.title)}</h3>${btn('detail:'+e.code,'新增成員','plus','link')}</div><p>${C.span(e,' – ')} · ${C.seats(e)} 人 · 實收 ${cash(sums([e]).paid)}</p>${e.people.filter(p=>!feeFilter||(!p.free&&!p.paid&&e.fee)).map(p=>payRow(e,p)).join('')||empty(feeFilter?'沒有待收款項':'尚無報名','user')}</section>`).join('')||empty('當天沒有活動。','calendar',btn('new','新增活動','plus','primary'))}</div>`:'')
 }
@@ -173,12 +219,21 @@ function ratioForm(){
  show(r.month+' 預算比例',`<form id="ratioForm" class="formgrid">${r.cats.map((c,i)=>field(c.label+'（%）',input('pct',c.ratio,'number','required min="0" max="100" step="1"'),'fullrow')).join('')}<p class="hint fullrow">以 ${r.previousMonth} 實收入場費 ${cash(r.budget)} 分配，合計需為 100%。設定只套用這個月，不改變已記錄的支出。</p><button class="btn primary fullrow">套用比例</button></form>`)
 }
 const forDate=()=>db.orders.filter(o=>o.date===focus)
+// Only a uniquely linked member identifies the same diner across receipts.
+function dinerIdentity(o,r){
+  const links=(o.links||[]).filter(l=>l.name===r.name)
+  const member=links.length===1&&db.contacts.find(m=>m.id===links[0].member)
+  if(member)return {key:JSON.stringify(['member',member.id]),name:member.name+' · '+C.ref(member.id)}
+  const reason=links.length?'待核對':'未連結'
+  return {key:JSON.stringify(['diner',o.id,r.name]),name:r.name+' · '+reason+' · '+o.shop+' ('+C.ref(o.id)+')'}
+}
 function combined(){
   const map=new Map()
   for(const o of forDate())for(const r of C.shares(o)){
-    const record=map.get(r.name)||{name:r.name,base:0,fee:0,total:0,paid:0,n:0}
+    const {key,name}=dinerIdentity(o,r)
+    const record=map.get(key)||{name,base:0,fee:0,total:0,paid:0,n:0}
     record.base+=r.base;record.fee+=r.fee;record.total+=r.amount;record.paid+=r.paid?r.amount:0;record.n++
-    map.set(r.name,record)
+    map.set(key,record)
   }
   return [...map.values()]
 }
@@ -186,14 +241,39 @@ function dailyBill(){
   const rows=combined()
   return focus+' 外送分帳（不含入場費）\n'+forDate().map(o=>o.shop).join('、')+'\n'+rows.map(r=>r.name+'　'+cash(r.total)+'（餐點 '+cash(r.base)+'，分攤 '+cash(r.fee)+'）').join('\n')+'\n合計 '+cash(rows.reduce((a,r)=>a+r.total,0))
 }
+// Match the alias lookup's normalization only to warn, never to combine diners.
+function dinerLabelGroups(items){
+ const byKey=new Map()
+ for(const item of items){
+  const name=String(item.name||'').trim(),key=C.R.normalizeText(name).replace(/\s/g,'').toLowerCase()
+  if(!key)continue
+  if(!byKey.has(key))byKey.set(key,new Set())
+  byKey.get(key).add(name)
+ }
+ return [...byKey.values()].filter(group=>group.size>1).map(group=>[...group])
+}
+function dinerLabelWarning(groups){
+ const names=groups.map(group=>group.map(name=>'「'+name.replace(/\s/g,'␠')+'」').join('、')).join('；')
+ return '點餐人名稱格式相近：'+names+'（␠ 代表空白）。系統目前視為不同人，會分開計算共同費用與折抵。若實際為同一人，請統一點餐人名稱；若確定是不同人，才保留分開計算。'
+}
+function dinerLabelHint(o){
+ const groups=dinerLabelGroups(o.items)
+ if(!groups.length)return ''
+ return '<p class="hint danger" role="status">'+h(dinerLabelWarning(groups))+' '+(o.locked?'已有收款或待核銷，不會自動改動既有分帳。':'可在訂單中點「變更點餐人」手動統一名稱。')+'</p>'
+}
+function confirmDinerLabels(o,names,correction=''){
+ const groups=dinerLabelGroups(o.items).filter(group=>!names||group.some(name=>names.includes(name)))
+ return !groups.length||confirm(dinerLabelWarning(groups)+'\n確定這些點餐人是不同人並繼續？取消則不會送出。'+(correction?'\n'+correction:''))
+}
 function orderPanel(o){
  const shares=C.shares(o)
  const claimFor=r=>o.waiting?.includes(o.links?.find(l=>l.name===r.name)?.id||o.id)
  return `<section class="panel order"><div class="split"><div><h3>${h(o.shop)}</h3><p>${o.clock||'當日'} · ${o.source==='manual'?'手動新增':o.source==='line'?'LINE 匯入':'Uber Eats'} · ${shares.length} 人 · ${h(o.creatorName||"屋主")} 建立</p></div><strong>${cash(o.total)}</strong></div>
+ ${dinerLabelHint(o)}
  ${unlinkedDiners(o).length?btn("matchDiners:"+o.id,"對應未連結會員","users","outline small"):""}
  <div class="feeline"><span>餐點小計 ${cash(o.subtotal)}</span>${o.fees.map(f=>`<span>${h(f.label)} ${cash(f.amount)}</span>`).join('')}</div>
  <div class="split divider"><b>分攤方式</b><select aria-label="分攤方式" data-method="${o.id}" ${o.locked?'disabled':''}>${opts(['按人均分','按餐費比例'],o.method==='ratio'?'按餐費比例':'按人均分')}</select></div>
- ${shares.map((r,i)=>`<div class="diner"><div class="split"><div class="inline">${avatar(r.name,i)}<b>${h(r.name)}</b></div><div class="inline"><strong>${cash(r.amount)}</strong>${claimFor(r)?(db.admin?btn('reviewMoney','待核銷','','pending small'):'<span class="tag">待核銷</span>'):!db.admin?'<span class="tag">'+(r.paid?'已收款':'待付款')+'</span>':btn('foodPaid:'+o.id+':'+i,r.paid?'已收款':'未收款',r.paid?'check':'',r.paid?'settled small':'pending small')}</div></div>
+ ${shares.map((r,i)=>`<div class="diner"><div class="split"><div class="inline">${avatar(r.name,i)}<b>${h(r.name)}</b></div><div class="inline"><strong>${cash(r.amount)}</strong>${claimFor(r)?(db.admin?btn('reviewMoney','待核銷','','pending small'):'<span class="tag">待核銷</span>'):r.amount===0?'<span class="tag">'+(r.paid?'已收款':'免收款')+'</span>':!db.admin?'<span class="tag">'+(r.paid?'已收款':'待付款')+'</span>':btn('foodPaid:'+o.id+':'+i,r.paid?'已收款':'未收款',r.paid?'check':'',r.paid?'settled small':'pending small')}</div></div>
  ${!r.paid&&!claimFor(r)?btn("foodLink:"+o.id+":"+i,linkTitle(o,r),"users","link connect"):""}${r.items.map(item=>`<div class="lineitem"><span>${h(item.label)} × ${item.qty} ${o.locked?'':ib('rename:'+o.id+':'+o.items.indexOf(item),'edit','變更點餐人')}</span><span>${cash(item.amount)}</span></div>`).join('')}<div class="lineitem"><span>共同費用與折抵</span><span>${cash(r.fee)}</span></div></div>`).join('')}
  <div class="split bottom">${btn('copybill:'+o.id,'複製這筆分帳','copy','link')}${ib('deleteOrder:'+o.id,'trash','刪除訂單')}</div></section>`
 }
@@ -205,7 +285,7 @@ function delivery(){
  `<div class="split datebar">${datePicker()}<div class="inline">${recent.length?`<select id="recent" aria-label="有訂單的日期"><option value="">查看其他訂單日</option>${opts(recent,'')}</select>`:''}</div></div>`+
  metrics([['外送單',list.length+' 筆'],['當日代收',cash(amt)],['已收款',cash(paid)],['待收款',cash(amt-paid)]])+
  `<div class="columns"><div class="elist">${list.map(orderPanel).join('')||empty('這天還沒有外送單。','food',btn('import','傳送 Uber Eats PDF','upload','primary'))}</div>
- <aside><section class="panel"><div class="split"><h3>每人合計</h3><span class="quiet">${rows.length} 人</span></div><p>僅計外送，不含入場費。</p>${rows.map(r=>`<div class="split totalrow"><div><b>${h(r.name)}</b><small>${r.n} 筆 · ${r.total===r.paid?'已結清':'待收 '+cash(r.total-r.paid)}</small></div><strong>${cash(r.total)}</strong></div>`).join('')}
+ <aside><section class="panel"><div class="split"><h3>每人合計</h3><span class="quiet">${rows.length} 組</span></div><p>僅計外送，不含入場費。依已連結會員合計，未連結或待核對的餐費各自列出。</p>${rows.map(r=>`<div class="split totalrow"><div><b>${h(r.name)}</b><small>${r.n} 筆 · ${r.total===0?'免收款':r.total===r.paid?'已結清':'待收 '+cash(r.total-r.paid)}</small></div><strong>${cash(r.total)}</strong></div>`).join('')}
  ${list.length?btn('copyday','複製當日分帳','copy','primary wide')+(raw&&db.admin?btn('dayChat','在屋主私訊預覽','line','outline wide'):''):mode==='demo'&&db.admin?btn('sample','試用範例收據','receipt','outline wide'):btn('manual','手動補登','plus','outline wide')}</section>
  <div class="tip">${ic('info')}<p>餐點各付，外送費、服務費與折扣合併分攤。餘數按小數餘額由大到小分配，同額依明細順序。點「連結會員」後，該會員可查帳。若暱稱重複，請先修改點餐人。已收款時會鎖定分攤設定。</p></div></aside></div>`
 }
@@ -225,21 +305,22 @@ function unlinkedDiners(o){
 const rememberDiners='<label class="check fullrow"><input type="checkbox" name="remember" checked>記住這次選擇的姓名配對，下次自動帶入</label>'
 function aliases(){
  const rows=db.dinerAliases.map(a=>`<div class="split totalrow"><div><b>${h(a.name)}</b><small>→ ${h(a.display)} · ${C.ref(a.member)}</small></div>${btn('forgetDiner:'+a.id,'移除','','outline small')}</div>`).join('')
- show('已記住的姓名配對','<p>這些配對只供你的帳號使用。移除後不影響已建立的帳單。</p>'+rows,'aliases')
+ show('已記住的姓名配對','<p>這些配對只供你的帳號使用。移除後不影響已建立的帳單。相同姓名的配對若有衝突，請核對會員編號或移除舊配對。</p>'+rows,'aliases')
 }
 function matchDiners(o){
  const rows=unlinkedDiners(o)
+ const similar=new Set(dinerLabelGroups(o.items).flat())
  const contacts=db.contacts.slice().sort((a,b)=>a.name.localeCompare(b.name,'zh-Hant'))
  const fields=rows.map(r=>{
    const matches=C.suggestedMembers(r.name,contacts)
-   const saved=C.dinerAlias(db.dinerAliases,r.name)
-   const choice=saved?.member||(matches.length===1?matches[0].id:'')
-   const prompt=saved?'暫不連結':matches.length>1?'同名多人，請核對編號':matches.length?'暫不連結':'未找到同名會員，可手動選擇'
+   const saved=C.dinerAlias(db.dinerAliases,r.name),conflict=C.dinerAliasAmbiguous(db.dinerAliases,r.name)
+   const choice=conflict||similar.has(r.name)?'':saved?.member||(matches.length===1?matches[0].id:'')
+   const prompt=similar.has(r.name)?'名稱格式相近，請先核對點餐人':conflict?'已記住的配對有衝突，請核對編號':saved?'暫不連結':matches.length>1?'同名多人，請核對編號':matches.length?'暫不連結':'未找到同名會員，可手動選擇'
    const options=contacts.map(m=>`<option value="${h(m.id)}" ${m.id===choice?'selected':''}>${h(m.name)} · ${C.ref(m.id)}</option>`).join('')
    return field(h(r.name)+' · '+cash(r.amount)+(saved?' · 已記住':''),`<select name="member" data-name="${h(r.name)}" data-amount="${r.amount}"><option value="">${prompt}</option>${options}</select>`)
  }).join('')
- show('對應會員',`<p>${h(o.shop)} · ${o.date} · 合計 ${cash(o.total)}</p>`+
- (contacts.length?`<form id="matchDiners" data-order="${o.id}"><p>優先帶入已記住的配對，其次預選唯一同名的會員。請核對姓名與編號，確認後餐費會列入對方的「我的帳單」。留空的餐費可稍後連結。</p>${fields}${rememberDiners}<button class="btn primary wide">確認會員對應</button></form>`:empty('訂單已儲存，等朋友加入會員後即可連結。','users'))+
+ show('對應會員',`<p>${h(o.shop)} · ${o.date} · 合計 ${cash(o.total)}</p>`+dinerLabelHint(o)+
+ (contacts.length?`<form id="matchDiners" data-order="${o.id}"><p>優先帶入已記住的配對，其次預選唯一同名的會員。請核對姓名與編號，確認後餐費會列入對方的「我的帳單」。留空的餐費可稍後連結。</p>${fields}${similar.size?rememberDiners.replace(' checked','')+'<p class="hint">名稱格式相近時，若不同人則不要記住同一名稱配對。</p>':rememberDiners}<button class="btn primary wide">確認會員對應</button></form>`:empty('訂單已儲存，等朋友加入會員後即可連結。','users'))+
  btn('close','稍後處理','','outline wide'),'matchDiners')
 }
 function linkTitle(o,r){
@@ -252,12 +333,13 @@ function linkForm(type,id,k){
  const r=o?C.shares(o)[+k]:null, p=type==='seatLink'?event(id).people.find(x=>x.id===k):null
  const name=r?.name||p?.name||''
  const selected=o?.links?.find(l=>l.name===name)?.member
- const candidates=db.contacts.filter(m=>m.name===name)
- const saved=o&&C.dinerAlias(db.dinerAliases,name)
- const value=selected||saved?.member||(candidates.length===1?candidates[0].id:'')
+ const candidates=o?C.suggestedMembers(name,db.contacts):db.contacts.filter(m=>m.name===name)
+ const saved=o&&C.dinerAlias(db.dinerAliases,name),conflict=o&&C.dinerAliasAmbiguous(db.dinerAliases,name)
+ const similar=o&&dinerLabelGroups(o.items).some(group=>group.includes(name))
+ const value=selected||(conflict||similar?'':saved?.member||(candidates.length===1?candidates[0].id:''))
  const contacts=db.contacts.slice().sort((a,b)=>a.name.localeCompare(b.name,'zh-Hant'))
- show(type==='memberAdd'?'從會員名單加入':'連結會員',contacts.length?`<form id="linkForm" data-kind="${type}" data-id="${id}" data-k="${k||''}"><p>${o?'「'+h(name)+'」的 '+cash(r.amount)+' 餐費會顯示在所選會員的私人帳單。':p?'連結後，會員可查看及修改這筆報名。':'選擇會員代為報名。'}同名時請核對會員編號。</p>
- <span class="field linkfield">${field('會員',`<select name="member" ${selected?'':'required'}><option value="">${selected?'解除連結':'選擇會員'}</option>${contacts.map(m=>`<option value="${m.id}" ${m.id===value?'selected':''}>${h(m.name)} · ${C.ref(m.id)}</option>`).join('')}</select>`)}</span>${o?rememberDiners:''}<button class="btn primary wide">確認</button></form>`:empty('尚無會員，請先邀請朋友加入。','users'))
+ show(type==='memberAdd'?'從會員名單加入':'連結會員',contacts.length?`<form id="linkForm" data-kind="${type}" data-id="${id}" data-k="${k||''}"><p>${o?'「'+h(name)+'」的 '+cash(r.amount)+' 餐費會顯示在所選會員的私人帳單。':p?'連結後，會員可查看及修改這筆報名。':'選擇會員代為報名。'}同名時請核對會員編號。</p>${o?dinerLabelHint(o):''}
+ <span class="field linkfield">${field('會員',`<select name="member" ${selected?'':'required'}><option value="">${selected?'解除連結':conflict?'已記住的配對有衝突，請核對編號':'選擇會員'}</option>${contacts.map(m=>`<option value="${m.id}" ${m.id===value?'selected':''}>${h(m.name)} · ${C.ref(m.id)}</option>`).join('')}</select>`)}</span>${o?(similar?rememberDiners.replace(' checked','')+'<p class="hint">名稱格式相近時，若不同人則不要記住同一名稱配對。</p>':rememberDiners):''}<button class="btn primary wide">確認</button></form>`:empty('尚無會員，請先邀請朋友加入。','users'))
 }
 const sumOf=rows=>rows.reduce((n,r)=>n+r.amount,0)
 const billLine=r=>`${r.date} · ${r.kind}${r.count>1?' · 共 '+r.count+' 人':''}`
@@ -270,36 +352,67 @@ function duesPanel(){
  ${loose.length?`<details class="loose"><summary>另有 ${loose.length} 筆未連結會員，合計 ${cash(sumOf(loose))}，無法提醒</summary>${loose.map(r=>`<div class="lineitem"><span>${h(r.name)} · ${h(r.title)}<small>${billLine(r)}</small></span><span>${cash(r.amount)}</span></div>`).join('')}</details>`:''}</section>`
 }
 function reminderBanner(){
- const r=db.reminder
- if(!r)return ''
- return `<section class="panel remind" role="status"><div class="split"><h3>屋主提醒你有 ${r.rows.length} 筆款項待付</h3><b>${cash(r.total)}</b></div>
- ${r.rows.map(x=>`<div class="lineitem"><span>${h(x.title)}<small>${billLine(x)}</small></span><span>${cash(x.amount)}</span></div>`).join('')}
- <div class="split"><small>${h(r.sent)} 提醒</small>${btn('claimMany:reminder','我已付款，申請核銷','check','primary small')}</div></section>`
+ // The automatic website reminder always follows the member's current balance,
+ // not only the bills included in the owner's last manual reminder.
+ const rows=db.bills.filter(b=>!b.paid&&!b.waiting&&b.amount>0),r=db.reminder
+ if(!rows.length)return ''
+ return `<section class="panel remind" role="status"><div class="split"><h3>你有 ${rows.length} 筆款項待付</h3><b>${cash(sumOf(rows))}</b></div>
+ ${rows.map(x=>`<div class="lineitem"><span>${h(x.title)}<small>${billLine(x)}</small></span><span>${cash(x.amount)}</span></div>`).join('')}
+ <div class="split"><small>${r?'最近屋主提醒：'+h(r.sent):'入場費與已連結外送費'}</small>${btn('claimMany','我已付款，申請核銷','check','primary small')}</div></section>`
 }
-const pickRow=(value,amount,title,detail,on)=>`<label class="check pick"><input type="checkbox" name="pick" data-pick value="${h(value)}" data-amount="${amount}" ${on?'checked':''}><span><b>${title}</b><small>${detail}</small></span><strong>${cash(amount)}</strong></label>`
-const pickTotal=rows=>`<p class="split note"><span>已選 <b data-picked>${rows.length}</b> 筆</span><strong class="moneybig" data-pickedtotal>${cash(sumOf(rows))}</strong></p>`
+// Entry fees and food pass-through are separate when the owner checks actual receipts.
+const reviewKinds=[['all','全部'],['entry','入場費'],['food','外送費'],['other','未分類']]
+const purposeOf=kind=>kind==='入場費'?'entry':kind==='外送費'?'food':'other'
+const scopeOf=(rows,scope)=>scope==='all'?rows:rows.filter(r=>purposeOf(r.kind)===scope)
+const purposeTotals=rows=>Object.fromEntries(reviewKinds.slice(1).map(([key])=>{
+ const list=rows.filter(r=>(r.purpose||purposeOf(r.kind))===key)
+ return [key,{count:list.length,total:sumOf(list)}]
+}))
+const purposeText=row=>row.count+' 筆 · '+cash(row.total)
+let reviewMoneyScope='all'
+const pickRow=(value,amount,title,detail,on,kind)=>`<label class="check pick"><input type="checkbox" name="pick" data-pick value="${h(value)}" data-amount="${amount}" data-purpose="${purposeOf(kind)}" ${on?'checked':''}><span><b>${title}</b><small>${detail}</small></span><strong>${cash(amount)}</strong></label>`
+function pickTotal(rows){
+ const totals=purposeTotals(rows)
+ return `<div class="note pickSummary"><p class="split"><span>已選 <b data-picked>${rows.length}</b> 筆</span><strong class="moneybig" data-pickedtotal>${cash(sumOf(rows))}</strong></p><div class="pickPurposeTotals">
+ ${reviewKinds.slice(1).map(([key,label])=>`<span data-pick-wrap="${key}" ${key==='other'&&!totals[key].count?'hidden':''}>${label} <b data-pick-purpose="${key}">${purposeText(totals[key])}</b></span>`).join('')}</div><p class="danger" data-pick-warning hidden>同一筆款項重複選取，請先取消重複項目。</p></div>`
+}
 const picked=form=>[...form.querySelectorAll('[data-pick]')].filter(el=>el.checked)
+const distinctPicks=rows=>new Set(rows.map(el=>el.value)).size===rows.length
+function checkedPicks(form){
+ const rows=picked(form)
+ if(!rows.length)throw Error('請先勾選要核對的款項。')
+ if(!distinctPicks(rows))throw Error('同一筆款項不能重複選擇。')
+ return rows
+}
 function syncPicks(form){
- const on=picked(form)
+ const on=picked(form),rows=on.map(el=>({amount:Number(el.dataset.amount),purpose:el.dataset.purpose})),totals=purposeTotals(rows),unique=distinctPicks(on)
  form.querySelector('[data-picked]').textContent=on.length
- form.querySelector('[data-pickedtotal]').textContent=cash(on.reduce((n,el)=>n+Number(el.dataset.amount),0))
- form.querySelector('button.primary').disabled=!on.length
+ form.querySelector('[data-pickedtotal]').textContent=cash(sumOf(rows))
+ for(const [key] of reviewKinds.slice(1)){
+  form.querySelector('[data-pick-purpose="'+key+'"]').textContent=purposeText(totals[key])
+  if(key==='other')form.querySelector('[data-pick-wrap="'+key+'"]').hidden=!totals[key].count
+ }
+ form.querySelector('[data-pick-warning]').hidden=unique
+ form.querySelector('button.primary').disabled=!on.length||!unique
 }
 const payFields=()=>`${field('已使用的付款方式','<select name="method" required><option value="">請選擇</option>'+opts(C.payMethods,db.usualMethod)+'</select>'+(db.usualMethod?'<small>已帶入你常用的付款方式，若這次不同請更改。</small>':''),'fullrow')}
  ${field('付款備註（選填）','<textarea rows="3" name="memo" maxlength="150" placeholder="例如：轉帳末五碼、交給誰或付款時間。請勿填寫完整卡號。"></textarea>','fullrow')}`
 function claimManyForm(source){
  const rows=source==='reminder'?db.reminder?.rows||[]:db.bills.filter(b=>!b.paid&&!b.waiting)
  if(!rows.length)throw Error('目前沒有待付款項。')
- show('一次核銷多筆',`<form id="claimManyForm" class="formgrid"><p class="hint fullrow">只勾選你已付款的項目。</p><div class="fullrow">${rows.map(r=>pickRow(r.ref,r.amount,h(r.title),billLine(r),true)).join('')}${pickTotal(rows)}</div>
+ show('一次核銷多筆',`<form id="claimManyForm" class="formgrid"><p class="hint fullrow">只勾選你已付款的項目。</p><div class="fullrow">${rows.map(r=>pickRow(r.ref,r.amount,h(r.title),billLine(r),true,r.kind)).join('')}${pickTotal(rows)}</div>
  ${payFields()}
  <p class="hint fullrow">大師玩家確認後才會標記為已收款。</p><button class="btn primary fullrow">送出核銷申請</button></form>`)
 }
-// A batch opens preselected. Otherwise nothing is ticked, so each payment is checked on purpose.
+// Every owner approval starts unchecked, including claims originally submitted in one batch.
 function approveManyForm(batch=''){
- const rows=db.claims.filter(c=>c.state==='pending'&&(!batch||c.batch===batch))
+ if(!db.caps.money)throw Error('只有大師玩家可以確認收款。')
+ const pending=db.claims.filter(c=>c.state==='pending'&&(!batch||c.batch===batch))
+ const rows=batch?pending:scopeOf(pending,reviewMoneyScope)
  if(!rows.length)throw Error('這些申請已處理。')
- show('批次確認收款',`<form id="approveManyForm"><p class="hint">請先核對實際收到的款項，只勾選已收到的項目。</p>${rows.map(r=>pickRow(r.id,r.amount,h(r.name)+' · '+h(r.title),billLine(r)+' · '+h(r.method)+(r.memo?' · '+h(r.memo):''),!!batch)).join('')}${pickTotal(batch?rows:[])}
- <button class="btn primary wide" ${batch?'':'disabled'}>已確認收款，完成核銷</button></form>`)
+ const scopeLabel=batch?'同批尚待核銷':(reviewKinds.find(([key])=>key===reviewMoneyScope)?.[1]||'全部')
+ show('批次確認收款',`<form id="approveManyForm"><p class="hint">${scopeLabel} ${rows.length} 筆。請先查驗實際收到的款項，再逐筆勾選；同批申請不代表每筆均已收款。</p>${rows.map(r=>pickRow(r.id,r.amount,h(r.name)+' · '+h(r.title),billLine(r)+' · '+h(r.method)+(r.memo?' · '+h(r.memo):''),false,r.kind)).join('')}${pickTotal([])}
+ <button class="btn primary wide" disabled>已確認收款，完成核銷</button></form>`)
 }
 // Rows from the top of the tree down. More votes always hang higher, ties keep the older wish first.
 const boughs=[[1,118],[2,200],[3,286],[4,372],[5,474]]
@@ -379,30 +492,32 @@ function claimForm(id){
 }
 function myPage(){
  const sum=rs=>cash(rs.reduce((s,x)=>s+x.amount,0))
- const bills=db.bills, due=bills.filter(b=>!b.paid&&!b.waiting)
+ const bills=db.bills, valid=bills.filter(b=>!b.needsReview),review=bills.filter(b=>b.needsReview),due=valid.filter(b=>!b.paid&&!b.waiting)
  return head('我的帳單','入場費與已連結給你的餐費，僅顯示個人帳目。',(due.length>1?btn('claimMany','一次核銷多筆','check','primary'):'')+btn('myrequests','我的申請','list','outline'))+reminderBanner()+
- metrics([['待付款',sum(due)],['待核銷',sum(bills.filter(b=>b.waiting))],['已確認',sum(bills.filter(b=>b.paid))],['帳單總額',sum(bills)]])+
+ metrics([['待付款',sum(due)],['待核銷',sum(valid.filter(b=>b.waiting))],['已確認',sum(valid.filter(b=>b.paid))],['帳單總額',sum(valid)],...(review.length?[['待人工核對',review.length+' 筆']]:[])])+
  `<div class="columns"><div class="elist">${bills.map(b=>{
    const recent=db.claims.find(x=>x.ref===b.ref)
    return `<section class="panel mybill"><div class="split"><div class="inline">${ic(b.code?'calendar':'food',22)}<h3>${h(b.title)}</h3></div><b>${cash(b.amount)}</b></div>
    <p>${b.date} · ${b.kind}${b.count>1?'（含同行共 '+b.count+' 人）':''} · #${C.ref(b.ref)}</p>${recent?.state==='rejected'&&!b.paid?'<p class="danger">退回原因 · '+h(recent.reason)+'</p>':''}
-   <div class="split"><span class="tag ${b.paid?'open':'full'}">${b.paid?'已確認收款':b.waiting?'待核銷':'待付款'}</span>${b.waiting?btn('withdraw:claim:'+recent.id,'撤回申請','','link'):b.paid?'':btn('claim:'+b.ref,'我已付款，申請核銷','check','primary small')}</div></section>`
+   <div class="split"><span class="tag ${b.paid?'open':'full'}">${b.needsReview?(b.paid?'已確認收款（待人工核對）':'待人工核對'):b.paid?'已確認收款':b.waiting?'待核銷':'待付款'}</span>${b.needsReview?'<small>請聯絡屋主確認舊版分帳。</small>':b.waiting&&recent?btn('withdraw:claim:'+recent.id,'撤回申請','','link'):b.paid||b.waiting?'':btn('claim:'+b.ref,'我已付款，申請核銷','check','primary small')}</div></section>`
  }).join('')||empty('目前沒有帳單。報名或連結外送餐點後會出現在這裡。','wallet')}${HOSTED&&db.closedMonths.length?btn('history:'+db.closedMonths[0],'查看更早的帳單','list','outline wide'):''}</div>
  <aside><div class="panel">${whoLabel()}<p>會員編號 · ${db.me?C.ref(db.me.id):''}</p><p class="hint">已付費但沒看到帳單時，請提供這組編號給屋主或外送發起人，確認會員連結。</p></div>${summary(onDay(day()))}</aside></div>`
 }
 function requestCard(row,mine=false){
  const proposal=!!row.event,e=row.event,kind=proposal?'proposal':'claim'
  const pending=row.state==='pending',self=db.me?.id===row.author
- const label=row.state==='approved'&&!proposal?'已核銷':pending&&!proposal?'待核銷':proposal&&pending?'待承接':proposal&&row.state==='approved'?'已開團':C.stateName[row.state]
+ const cancelled=proposal&&row.state==='approved'&&row.code&&event(row.code)?.cancelled
+ const label=cancelled?'活動已取消':row.state==='approved'&&!proposal?'已核銷':pending&&!proposal?'待核銷':proposal&&pending?'待承接':proposal&&row.state==='approved'?'已開團':C.stateName[row.state]
  const mates=pending&&row.batch?db.claims.filter(c=>c.state==='pending'&&c.batch===row.batch):[]
  const overlap=pending&&proposal?C.conflict({events:db.events},e):null
- return `<article class="panel requestcard"><div class="split"><div class="inline">${ic(proposal?'calendar':'wallet')}<h3>${h(e?.title||row.title)}</h3></div><span class="tag ${pending?'full':row.state==='approved'?'open':''}">${label}</span></div>
+ return `<article class="panel requestcard"><div class="split"><div class="inline">${ic(proposal?'calendar':'wallet')}<h3>${h(e?.title||row.title)}</h3></div><span class="tag ${pending?'full':row.state==='approved'&&!cancelled?'open':''}">${label}</span></div>
+ ${cancelled?'<p class="note">原開團申請已承接，但活動後來已取消。</p>':''}
  <div class="byline">${avatar(row.name,0)}<b>${h(row.name)}</b> <small>${row.sent} 送出</small></div>
  ${proposal?`<p>${C.venue} · ${e.date} · ${C.span(e,' – ')}</p><p>上限 ${e.cap} 人 · ${cash(e.fee)} / 人</p>${e.note?'<p class="note">'+h(e.note)+'</p>':''}`:`<p>${row.date} · ${row.kind}${row.count>1?" · "+row.count+" 人":""} · ${h(row.method)} · <b>${cash(row.amount)}</b></p>${row.memo?'<p class="note">'+h(row.memo)+'</p>':''}`}
- ${mates.length>1?`<div class="split"><small>同批送出 ${mates.length} 筆 · 合計 ${cash(sumOf(mates))}</small>${db.caps.money&&!mine?btn('approveMany:'+row.batch,'核對整批','','link'):''}</div>`:''}
+ ${mates.length>1?`<div class="split"><small>同批尚待核銷 ${mates.length} 筆 · 合計 ${cash(sumOf(mates))}</small>${db.caps.money&&!mine?btn('approveMany:'+row.batch,'核對同批','','link'):''}</div>`:''}
  ${overlap?'<p class="danger">時段與 #'+overlap.code+' 重疊，需重新選擇時間。</p>':''}
  ${pending?`<div class="reviewactions inline">${self?btn('withdraw:'+kind+':'+row.id,'撤回申請','','outline small'):proposal&&db.caps.requests?(db.admin?btn('reject:'+kind+':'+row.id,'退回','','outline small'):'')+btn('acceptRequest:'+row.id,'承接開團','check','primary small',overlap?'disabled':''):db.caps.money?btn('reject:'+kind+':'+row.id,'退回','','outline small')+btn('approve:'+kind+':'+row.id,'確認收款','check','primary small'):''}</div>`:
- `<div class="decision"><small>${h(row.reviewer)} · ${row.decided}</small>${row.reason?'<p>退回原因 · '+h(row.reason)+'</p>':''}
+ `<div class="decision"><small>${h(row.reviewer)} · ${row.decided}</small>${row.reason?'<p>'+(row.state==='rejected'?'退回原因':'處理說明')+' · '+h(row.reason)+'</p>':''}
  ${mine&&proposal&&row.state==='rejected'?btn('resubmit:'+row.id,'修改後重新送審','edit','link'):''}${proposal&&row.code&&event(row.code)&&!event(row.code).cancelled?btn('detail:'+row.code,'查看活動 #'+row.code,'calendar','link'):''}</div>`}
  </article>`
 }
@@ -415,10 +530,16 @@ function reviewPage(){
  const options=[...(db.caps.requests?[['events','開團需求',e.length]]:[]),...(db.caps.money?[['money','付款核銷',f.length]]:[]),...(db.admin?[['members','會員等級',db.members.length]]:[]),['log','處理紀錄',0]]
  if(!options.some(([id])=>id===reviewPane))reviewPane=e.length?'events':f.length?'money':options[0][0]
  const past=[...(db.caps.requests?db.proposals:[]),...(db.caps.money?db.claims:[])].filter(x=>x.state!=='pending').sort((a,b)=>b.decided.localeCompare(a.decided))
- const body=reviewPane==='events'?e:reviewPane==='money'?f:past
+ const totals=purposeTotals(f),scopes=reviewKinds.filter(([key])=>key!=='other'||totals.other.count)
+ if(!scopes.some(([key])=>key===reviewMoneyScope))reviewMoneyScope='all'
+ const shown=scopeOf(f,reviewMoneyScope),body=reviewPane==='events'?e:reviewPane==='money'?shown:past
+ const moneyToolbar=`<section class="panel manualReviewSummary"><div class="split"><h3>待核銷款項</h3><b>${f.length} 筆 · ${cash(sumOf(f))}</b></div>
+ <p class="hint">付款狀態以你實際查驗的收款為準；入場費與外送代收分開核對。</p><div class="reviewMoneyTotals">${scopes.slice(1).map(([key,label])=>`<div><small>${label}</small><b>${purposeText(totals[key])}</b></div>`).join('')}</div>
+ <div class="reviewMoneyFilters" role="group" aria-label="付款類別">${scopes.map(([key,label])=>btn('moneyFilter:'+key,label+(key==='all'?' '+f.length:' '+totals[key].count),'',reviewMoneyScope===key?'primary small':'outline small','aria-pressed="'+(reviewMoneyScope===key)+'"')).join('')}</div>
+ <div class="split"><span>目前顯示 ${shown.length} 筆 · ${cash(sumOf(shown))}</span>${shown.length>1?btn('approveMany','核對目前類別款項','check','outline small'):''}</div></section>`
  return head(db.admin?'審核中心':'開團需求',roleName()+' · '+(open.length?'有 '+open.length+' 筆申請等你確認。':'目前沒有待處理的申請。'),db.admin?btn('share','邀請朋友','share','outline'):btn('myrequests','我的申請','list','outline'))+
  `<div class="reviewtabs">${options.map(([id,title,n])=>btn('pane:'+id,title+(n?' <small>'+n+'</small>':''),'',reviewPane===id?'active':'')).join('')}</div>`+
- (reviewPane==='members'?members():`${reviewPane==='money'&&f.length>1?'<p class="batchbar">'+btn('approveMany','批次確認收款','check','outline')+'</p>':''}<div class="paymentgrid">${body.map(r=>requestCard(r)).join('')||empty(reviewPane==='log'?'尚無審核紀錄。':'目前沒有需要處理的申請。','check')}</div>`)
+ (reviewPane==='members'?members():`${reviewPane==='money'?moneyToolbar:''}<div class="paymentgrid">${body.map(r=>requestCard(r)).join('')||empty(reviewPane==='log'?'尚無審核紀錄。':reviewPane==='money'&&f.length?'這個類別目前沒有待核銷款項。':'目前沒有需要處理的申請。','check')}</div>`)
 }
 function members(){
  return `<div class="columns"><section class="panel"><h3>會員名單</h3><p class="hint">指派權限前請核對會員編號。變更後立即生效。</p>
@@ -428,11 +549,13 @@ function members(){
  ${db.history.length?'<section class="panel"><h3>權限異動</h3>'+db.history.slice(0,8).map(r=>'<p class="hint">'+h(r.name)+' · '+h(C.roles[r.from]||r.from)+' 改為 '+h(C.roles[r.to]||r.to)+'<br>'+h(r.sent)+'</p>').join('')+'</section>':''}</aside></div>`
 }
 function confirmReview(kind,id,decision){
+ if(kind==='claim'&&!db.caps.money)throw Error('只有大師玩家可以審核收款。')
  const row=(kind==='proposal'?db.proposals:db.claims).find(x=>x.id===id)
- if(!row)throw Error('找不到申請。')
+ if(!row||row.state!=='pending')throw Error('找不到待處理的申請。')
  const label=decision==='rejected'?'退回申請':row.event?'核准並開放報名':'已確認收款，完成核銷'
- const summary=row.event?row.event.title+' · '+row.event.date+' '+C.span(row.event,' – '):row.title+' · '+row.method+' · '+cash(row.amount)
- show(label,`<form id="decisionForm">${input('kind',kind,'hidden')}${input('id',id,'hidden')}${input('decision',decision,'hidden')}<p class="note">${h(row.name)} · ${h(summary)}</p>
+ const summary=row.event?row.event.title+' · '+row.event.date+' '+C.span(row.event,' – '):row.title+' · '+billLine(row)+' · '+row.method+' · '+cash(row.amount)
+ show(label,`<form id="decisionForm">${input('kind',kind,'hidden')}${input('id',id,'hidden')}${input('decision',decision,'hidden')}<p class="note">${h(row.name)}${!row.event&&row.author?' · 會員 '+h(C.ref(row.author)):''} · ${h(summary)}</p>
+ ${!row.event&&row.memo?'<p class="note">付款備註：'+h(row.memo)+'</p>':''}
  ${decision==='rejected'?field('退回原因','<textarea name="reason" maxlength="150" required autofocus rows="3" placeholder="請說明需要補充或修正的內容。"></textarea>'):row.event?'<p>核准後，這個時段將保留給該活動。</p>':'<p>請先核對實際收到的款項。確認後會更新收款紀錄。</p>'}
  <button class="btn primary wide">${label}</button></form>`)
 }
@@ -444,10 +567,10 @@ function render(){
    return
  }
  if(!navPages().includes(page))page=0
- root.innerHTML=header()+`<main class="wrap">${[home,schedule,payments,delivery,reviewPage,myPage,wishPage][page]()}</main><footer>揪一桌<span>·</span>${mode==='demo'?'示範模式，資料保存在此瀏覽器':HOSTED?C.venue:OFFLINE?'單機模式，資料保存在此瀏覽器':'連線模式'}<span>·</span>台北時間</footer>`
+ root.innerHTML=header()+`<main class="wrap">${[home,schedule,payments,delivery,reviewPage,myPage,wishPage][page]()}</main><footer>揪一桌<span>·</span>${OFFLINE?'本機試用資料，不會同步':mode==='demo'?'示範模式，資料保存在此瀏覽器':HOSTED?C.venue:'連線模式'}<span>·</span>台北時間</footer>`
 }
 function goto(p,d=day()){
- page=p;focus=d;month=d.slice(0,7);filter='全部';showSearch=false;more=false;q='';close();render();scrollTo(0,0)
+ page=p;focus=d;month=d.slice(0,7);filter='全部';showSearch=false;more=false;q='';close();render();scrollTo(0,0);if(HOSTED)rememberHostedPage(page)
 }
 // Closing times run to 24:00, which is stored as 00:00 of the next day.
 function timeField(key,label,value='',optional=false,closing=false){
@@ -483,32 +606,55 @@ function whoLabel(){
 function arriveFields(p={}){
  return timeField('arrival','預計到達',p.arrival,true)+timeField('departure','預計離開',p.departure,true,true)+field('備註（選填，僅本人與活動管理者可見）',`<textarea name="memo" rows="2" maxlength="180" placeholder="例如：會晚到，請先開始。">${h(p.memo||'')}</textarea>`,'fullrow')
 }
-function detail(code){
+const attendanceBaseline=p=>({id:p.id,extra:p.extra||0,arrival:p.arrival||'',departure:p.departure||'',memo:p.memo||''})
+const attendanceConflict='報名資料已在其他裝置更新，請重新開啟活動確認最新資料。'
+function attendanceDraft(v){
+ return {count:v.count===undefined?null:Number(v.count),arrival:v.arrival||'',departure:v.departure||'',memo:v.memo||''}
+}
+function attendanceRecoveryNote(recovery){
+ if(!recovery)return ''
+ const d=recovery.draft,number=Number.isInteger(d.count)&&d.count>=1?d.count+' 人（含本人）':'未修改人數'
+ return `<div class="note" role="status"><b>${h(recovery.message)}</b><p>以下是剛才未送出的草稿，尚未寫入。請核對最新報名與費用後再決定是否送出。</p><p>人數：${h(number)} · 到達：${h(d.arrival||'依活動時間')} · 離開：${h(d.departure||'依活動時間')}<br>備註：${h(d.memo||'（無）')}</p></div>`
+}
+function detail(code,recovery=null){
  const e=event(code)
- if(!e||e.cancelled)return notice('找不到活動或已取消。')
+ if(!e||e.cancelled){
+   if(recovery)return show('活動已更新','<p>找不到活動或已取消，目前不能報名。</p>'+attendanceRecoveryNote(recovery),'detail:'+code)
+   return notice('找不到活動或已取消。')
+ }
  const mine=e.people.find(p=>p.mine),available=!e.closed&&['報名中','已額滿'].includes(status(e)),pendingWait=e.waitlist?.find(p=>p.mine),manage=e.manage
- const form=!db.admin&&!pendingWait&&(mine||available)?`<form id="guest" data-code="${code}" data-mode="${mine?'attend':'join'}" class="formgrid">${whoLabel()}
+ // Only an uncommitted new registration may retain its editable inputs on refresh.
+ // For an existing booking always display the latest values with the old draft separately.
+ const d=recovery?.draft,prefill=recovery?.prefill&&!mine&&!pendingWait&&available&&Number.isInteger(d?.count)&&d.count>=1&&d.count<=e.cap?{extra:d.count-1,arrival:d.arrival,departure:d.departure,memo:d.memo}:null
+ const form=!db.admin&&!pendingWait&&(mine||available)?`<form id="guest" data-code="${code}" data-mode="${mine?'attend':'join'}"${mine?' data-attendance-baseline="'+h(JSON.stringify(attendanceBaseline(mine)))+'"':''} class="formgrid">${whoLabel()}
  ${mine?`<div class="split fullrow"><b>${mine.free||!e.fee?'免收費':mine.paid?'已核銷':mine.waiting?'待核銷':'待付 '+cash(e.fee*C.party(mine))}</b>${!mine.free&&!mine.paid&&e.fee&&!mine.waiting?btn('claim:'+mine.id,'我已付款，申請核銷','wallet','link'):btn('page:5','查看帳單','','link')}</div>`:''}
- ${status(e)==='已結束'?'<p class="fullrow">本次活動已結束。</p>':partyFields(e,mine,!!(mine?.paid||mine?.waiting))+arriveFields(mine)+(mine?'<button class="btn primary fullrow">更新報名資料</button>':joinButtons(e))}</form>
- ${mine&&!mine.paid&&!mine.waiting&&status(e)!=='已結束'?btn('leave:'+code,'取消報名','','link danger wide'):''}`:pendingWait?'':'<p>目前無法報名。</p>'
- const waitInfo=pendingWait?`<div class="note">已加入候補 · 第 ${e.waitPosition} 順位 · 共 ${C.party(pendingWait)} 人 ${btn('leaveWaitlist:'+code,'取消候補','','link danger')}</div>`:''
- const waitManager=manage?`<div class="split divider"><h3>候補名單</h3><b>${e.waitCount||0} 組</b></div>${(e.waitlist||[]).map((p,i)=>`<div class="payrow"><div class="pname"><b>${i+1}. ${h(p.name)}</b><small>共 ${C.party(p)} 人</small></div>${btn('waitUp:'+code+':'+p.id,'↑','','outline small')}${btn('waitDown:'+code+':'+p.id,'↓','','outline small')}${btn('waitApprove:'+code+':'+p.id,'核准','','primary small',C.seats(e)+C.party(p)>e.cap?'disabled':'')}${ib('waitRemove:'+code+':'+p.id,'close','移除候補')}</div>`).join('')||'<p class="hint">目前無候補。</p>'}`:''
+ ${mine?.waiting&&status(e)!=='已結束'?'<p class="hint fullrow">目前已申請核銷，暫時不能取消報名或更改人數。若尚未付款或申請有誤，請先到「我的帳單」撤回核銷申請，再回到活動調整；若已付款請先聯絡屋主。</p>':''}
+ ${mine?.paid&&status(e)!=='已結束'?'<p class="hint fullrow">收款已確認，如需取消報名或更改人數，請洽屋主處理。</p>':''}
+ ${status(e)==='已結束'?'<p class="fullrow">本次活動已結束。</p>':partyFields(e,mine||prefill||undefined,!!(mine?.paid||mine?.waiting))+arriveFields(mine||prefill||undefined)+(mine?'<button class="btn primary fullrow">更新報名資料</button>':joinButtons(e,prefill?C.party(prefill):1))}</form>
+ ${mine&&!mine.paid&&!mine.waiting&&status(e)!=='已結束'?btn('leave:'+code,'取消報名','','link danger wide'):''}`:pendingWait?'':e.closed&&status(e)!=='已結束'?'<p>報名已截止，目前不開放報名或新增候補。</p>':status(e)==='已結束'?'<p>本次活動已結束。</p>':'<p>目前無法報名。</p>'
+ const waitInfo=pendingWait?`<div class="note">已加入候補 · 第 ${e.waitPosition} 順位 · 共 ${C.party(pendingWait)} 人${e.closed&&status(e)!=='已結束'?' · 報名已截止，仍可取消候補':''} ${btn('leaveWaitlist:'+code,'取消候補','','link danger')}</div>`:''
+ const waitManager=manage?`<div class="split divider"><h3>候補名單</h3><b>${e.waitCount||0} 組</b></div>${(e.waitlist||[]).map((p,i,list)=>{
+   const reason=status(e)==='已結束'?'活動已結束':e.closed?'報名已截止':C.seats(e)+C.party(p)>e.cap?'名額不足，須整組核准':''
+   const schedule=[p.arrival&&'到 '+p.arrival,p.departure&&'離 '+p.departure,p.memo].filter(Boolean).map(h).join(' · ')
+   return `<div class="payrow"><div class="pname"><b>${i+1}. ${h(p.name)}</b><small>共 ${C.party(p)} 人${reason?' · '+reason:''}</small>${schedule?'<small>'+schedule+'</small>':''}</div>${btn('waitUp:'+code+':'+p.id,'↑','','outline small',i===0?'disabled':'')}${btn('waitDown:'+code+':'+p.id,'↓','','outline small',i===list.length-1?'disabled':'')}${btn('waitApprove:'+code+':'+p.id,'核准','','primary small',reason?'disabled':'')}${ib('waitRemove:'+code+':'+p.id,'close','移除候補')}</div>`
+ }).join('')||'<p class="hint">目前無候補。</p>'}`:''
  show('活動詳情 <span class="quiet">#'+e.code+'</span>',`<div class="dlhead">${art(e.art)}<div><h2>${h(e.title)}</h2><p>${dateText(e.date)} ${C.span(e,' – ')}</p><p>${C.venue} · ${cash(e.fee)} / 人</p>${badge(e)}</div></div>
  ${e.note?`<p class="note">${h(e.note)}</p>`:''}
- ${manage?`<div class="inline tools">${btn('edit:'+code,'編輯','edit','outline small')}${db.admin?btn('share:'+code,'分享活動','share','outline small'):''}${raw&&mode==='demo'?btn('askjoin:'+code,'模擬參加','line','outline small'):''}</div>`:''}
+ ${manage?`<div class="inline tools">${btn('edit:'+code,'編輯','edit','outline small')}${db.admin?btn('share:'+code,OFFLINE?'複製本機活動':'分享活動','share','outline small'):''}${raw&&mode==='demo'?btn('askjoin:'+code,'模擬參加','line','outline small'):''}</div>`:''}
  <div class="split divider"><h3>${manage?'報名名單':mine?'已報名':'參加活動'}</h3><b>${C.seats(e)} / ${e.cap} 人</b></div>
  ${manage?`<form id="addperson" class="addperson" data-code="${code}">${input('name','','text','maxlength="24" required placeholder="輸入朋友的暱稱"')}<button class="btn primary">${ic('plus')}新增</button></form>${db.contacts.length?btn('memberAdd:'+code,'從會員名單加入','users','link'):''}${e.people.map(p=>payRow(e,p,true)).join('')||empty('還沒有人報名','users')}
- <div class="split bottom"><span>已收 ${cash(sums([e]).paid)} / ${cash(sums([e]).due)}</span>${btn('cancelEvent:'+code,'取消活動','','link danger')}</div>`:''}${!db.admin?form+waitInfo:''}${waitManager}`,'detail:'+code)
+ <div class="split bottom"><span>已收 ${cash(sums([e]).paid)} / ${cash(sums([e]).due)}</span>${btn('cancelEvent:'+code,'取消活動','','link danger')}</div>`:''}${attendanceRecoveryNote(recovery)}${!db.admin?form+waitInfo:''}${waitManager}`,'detail:'+code)
 }
 function account(){
  const me=db.me
  if(HOSTED)return hostedAccount()
  show('我的空間',`${whoLabel()}<p class="hint">${roleName()}${!db.admin&&me?' · 會員編號 '+C.ref(me.id):''}</p>
- <div class="tip">${ic('info')}<p>${mode==='demo'?'示範模式會保留這台裝置的試跑內容，與正式資料分開。':OFFLINE?'目前使用此瀏覽器儲存。多人登入和真實 LINE 需連接伺服器版。':'資料由網站同步儲存。'}</p></div>
+ <div class="tip">${ic('info')}<p>${OFFLINE?'目前為'+offlineMode()+'；資料只存在此瀏覽器，不會同步至其他裝置。開啟正式站不會自動搬移試用資料。'+(mode==='demo'?'本機空白帳本可自行新增資料，切換時會保留各自的內容。':'本機空白帳本會保留你先前輸入的資料，切換不會清空。'):mode==='demo'?'示範模式會保留這台裝置的試跑內容，與正式資料分開。':'資料由網站同步儲存。'}</p></div>
+ ${OFFLINE?productionLink('primary wide'):''}
  ${!db.admin?btn('myrequests','我的申請','list','outline wide')+btn('page:5','我的帳單','wallet','outline wide'):''}
  ${!raw&&me?.kind==='line'?btn('lineLogout','登出會員','','outline wide'):''}
  ${raw&&mode==='demo'?btn('asFriend',asFriend?'返回屋主畫面':'以朋友身分體驗','user','primary wide'):''}
- ${db.admin?btn('page:4','審核中心','list','outline wide')+btn('pane:members','會員等級','users','outline wide')+btn('switch',mode==='demo'?(live?.lineTest?'切換至測試帳本':'切換至正式空間'):'回到示範模式','refresh','outline wide')+
+ ${db.admin?btn('page:4','審核中心','list','outline wide')+btn('pane:members','會員等級','users','outline wide')+btn('switch',mode==='demo'?(OFFLINE?'切換至本機空白帳本':live?.lineTest?'切換至測試帳本':'切換至正式空間'):'回到示範模式','refresh','outline wide')+
  (mode==='demo'?btn('reset','重設示範資料','refresh','outline wide'):!OFFLINE?btn('share','邀請會員','share','outline wide')+btn('rotate','重新產生邀請連結','refresh','outline wide'):'')+
  btn('backup','匯出資料備份','copy','outline wide')+(raw?'<label class="btn outline wide">'+ic('upload')+'還原本機備份<input class="sr" type="file" id="restore" accept=".json"></label>':'')+btn('setup','LINE 串接資料','line','outline wide'):''}`)
 }
@@ -545,12 +691,12 @@ function share(code){
     const message=(e?C.info(e)+'\n':'')+'請由指定測試帳號私訊「'+(e?'參加 '+code:'活動')+'」。'+(db.lineEnabled?'\n'+location.origin+'/#invite='+db.invite+(e?'&event='+code:''):'')
     show('單人測試',`<p>只開放給指定測試者，其他朋友暫時無法使用。</p><textarea rows="7" readonly id="sharetext">${h(message)}</textarea>${btn('copytext','複製測試內容','copy','primary wide')}`);return
  }
- const value=(e?C.info(e)+'\n'+(e.note||'')+'\n':'')+(online?location.origin+'/#invite='+db.invite+(e?'&event='+code:'')+(!HOSTED||db.lineChat?'\n\n加入官方帳號後，私訊傳送以下指令\n加入 '+db.invite:''):e?'請私訊助手「參加 '+code+'」，如有同行者可用「參加 '+code+' +2」。':'')
- show('邀請朋友',`<p>${online?'持有邀請連結即可加入。請只交給信任的朋友。':'目前可複製活動內容，並在模擬私訊試跑。'}</p><textarea rows="7" readonly id="sharetext">${h(value)}</textarea>${btn('copytext','複製內容','copy','primary wide')}${e&&raw&&mode==='demo'?btn('askjoin:'+code,'用朋友身分體驗','line','outline wide'):''}`)
+ const value=(e?C.info(e)+'\n'+(e.note||'')+'\n':'')+(online?location.origin+'/#invite='+db.invite+(e?'&event='+code:'')+(!HOSTED||db.lineChat?'\n\n加入官方帳號後，私訊傳送以下指令\n加入 '+db.invite:''):e?(OFFLINE?'請在模擬私訊輸入':'請私訊助手')+'「參加 '+code+'」，如有同行者可用「參加 '+code+' +2」。':'')
+ show(OFFLINE?'複製本機活動':'邀請朋友',`<p>${OFFLINE?'目前僅可複製試用活動內容；這不是正式報名邀請，資料不會同步。':online?'持有邀請連結即可加入。請只交給信任的朋友。':'目前可複製活動內容，並在模擬私訊試跑。'}</p><textarea rows="7" readonly id="sharetext">${h(OFFLINE?'本機試用資料，非正式報名邀請。\n'+value:value)}</textarea>${btn('copytext','複製內容','copy','primary wide')}${e&&raw&&mode==='demo'?btn('askjoin:'+code,'用朋友身分體驗','line','outline wide'):''}`)
 }
-function joinButtons(e){
+function joinButtons(e,count=1){
  const left=e.cap-C.seats(e)
- return `<button class="btn primary fullrow" data-seats="${left}" ${left?'':'disabled'}>${left?'確認參加':'已額滿'}</button><button name="wait" class="btn outline fullrow">加入候補</button>`
+ return `<button class="btn primary fullrow" data-seats="${left}" ${left>=count?'':'disabled'}>${!left?'已額滿':count>left?'僅剩 '+left+' 席，可加入候補':'確認參加'}</button><button name="wait" class="btn outline fullrow">加入候補</button>`
 }
 function partyFields(e,p={},locked=false){
  const n=C.party(p),fee=p.free?0:e.fee
@@ -565,7 +711,7 @@ function partyFields(e,p={},locked=false){
 }
 function syncParty(el,step=0){
  const box=el.closest('.partyBox'),max=Number(el.max)
- if(step&&!el.disabled)el.value=Math.min(max,Math.max(1,Math.round(Number(el.value)||1)+step))
+ if(step&&!el.disabled){const n=Number(el.value);el.value=el.value===''||!Number.isFinite(n)?1:Math.min(max,Math.max(1,Math.round(n)+step))}
  const n=Number(el.value),valid=Number.isInteger(n)&&n>=1&&n<=max
  box.querySelector('[data-step="-1"]').disabled=el.disabled||n<=1
  box.querySelector('[data-step="1"]').disabled=el.disabled||n>=max
@@ -649,6 +795,7 @@ function openImport(){
  <label class="drop" id="drop">${ic('upload',30)}<strong>選取 PDF 或拖曳至這裡</strong><span>含文字的電子明細 · 5 MB 以內</span><input id="pdffile" type="file" class="sr" accept="application/pdf,.pdf"></label>
  ${mode==='demo'&&db.admin?btn('sample','使用範例收據試算','receipt','outline wide'):''}
  <details><summary>改用明細文字</summary><form id="paste"><textarea name="text" required rows="7" placeholder="貼上從日期、總計到餐點及所有費用的明細文字"></textarea><button class="btn primary wide">整理分帳</button></form></details>
+ ${btn('manual','改用手動新增外送單','plus','outline wide')}
  <p class="hint">${OFFLINE||HOSTED?'PDF 在瀏覽器內處理，不會上傳原檔。':'由此網站的伺服器讀取 PDF。'}只記錄店家、日期、點餐人、品項與金額，不儲存原檔、地址或付款卡號。</p>`,'import')
 }
 async function ingest(file,text=''){
@@ -665,12 +812,15 @@ async function ingest(file,text=''){
     else{
       const data=await request(file,true)
       const o=data.order
+      if(!confirmDinerLabels(o,undefined,'若為同一人，取消後可改用明細文字或手動新增修正名稱。'))return
       const id=await update({type:'manual',order:o,fromPDF:true})
       return finish(id)
     }
    }
    // The full text also holds the address and card, so the production site sends only the parsed order.
-   const id=await update(HOSTED?{type:'manual',order:C.R.parse(text),fromPDF:!!file}:{type:'receipt',text})
+   const parsed=C.R.parse(text)
+   if(!confirmDinerLabels(parsed,undefined,'若為同一人，取消後可改用明細文字或手動新增修正名稱。'))return
+   const id=await update(HOSTED?{type:'manual',order:parsed,fromPDF:true}:{type:'receipt',text})
    finish(id)
  }catch(e){
    const why=/[\u3400-\u9fff]/.test(e.message)?e.message:'無法讀取這份 PDF。請確認檔案可開啟、含有文字且未加密。'
@@ -724,8 +874,8 @@ async function action(act,el){
  case 'setup':setup();break
  case 'saveLine':download('TableDay-LINE.txt','\ufeff'+$('#sharetext').dataset.sheet,'text/plain;charset=utf-8');break
  case 'asFriend':switchPerson(asFriend?-1:0);break
- case 'switch':asFriend=false;reviewPane='';dmLast='';mode=mode==='demo'?'live':'demo';storage.put('mode',mode);restore();goto(0);notice(mode==='demo'?'已切換為示範模式':live?.lineTest?'已切換至測試帳本':'已切換至正式空間');break
- case 'reset':if(confirm('重設示範空間的活動、收費和對話？正式空間不受影響。')){
+ case 'switch':asFriend=false;reviewPane='';dmLast='';mode=mode==='demo'?'live':'demo';storage.put('mode',mode);restore();goto(0);notice(mode==='demo'?'已切換為示範模式':OFFLINE?'已切換至本機空白帳本（不會同步）':live?.lineTest?'已切換至測試帳本':'已切換至正式空間');break
+ case 'reset':if(confirm(OFFLINE?'重設示範資料的活動、收費和對話？本機空白帳本及正式站不受影響。':'重設示範空間的活動、收費和對話？正式空間不受影響。')){
   storage.put('demo',C.demo());for(const id of ['local-owner','sim-0','sim-1','sim-2','sim-3'])storage.put('dm-demo-'+id,[])
   reviewPane='';dmLast='';restore();goto(0)
  }break
@@ -747,7 +897,8 @@ async function action(act,el){
  }
  case 'myrequests':myRequests();break
  case 'pane':reviewPane=id;goto(4);break
- case 'reviewMoney':reviewPane='money';goto(4);break
+ case 'reviewMoney':reviewPane='money';reviewMoneyScope='all';goto(4);break
+ case 'moneyFilter':if(!db.caps.money)throw Error('只有大師玩家可以審核收款。');if(reviewKinds.some(([key])=>key===id)){reviewMoneyScope=id;render()}break
  case 'acceptRequest':if(confirm('確定承接此需求並直接發布活動？')){const code=await update({type:'acceptRequest',id});detail(code);notice('已承接並發布活動。')}break
  case 'waitApprove':await update({type:'waitApprove',code:id,person:k});detail(id);notice('已核准候補。');break
  case 'waitRemove':if(confirm('確定移除候補？')){await update({type:'waitRemove',code:id,person:k});detail(id)}break
@@ -786,6 +937,7 @@ async function action(act,el){
  case 'leave':if(confirm('要取消這次報名嗎？')){await update({type:'leave',code:id});close();notice('已取消報名。')}break
  case 'cancelEvent':if(confirm('取消後會從活動及場地清單移除，確定嗎？')){await update({type:'cancelEvent',code:id});close();notice('活動已取消。')}break
  case 'unpaid':feeFilter=!feeFilter;render();break
+ case 'exportPublicReport':exportPublicReport();break
  case 'export':downloadCSV();break
  case 'chat':openChat();break
  
@@ -801,7 +953,16 @@ async function action(act,el){
  case 'copybill':await copy(C.bill(order(id)));break
  case 'dayChat':pushChat(dailyBill(),'屋主');openChat();break
  case 'deleteOrder':if(confirm('確定刪除這張外送單並重新計算當日分帳嗎？'))await update({type:'deleteOrder',orderId:id});break
- case 'foodPaid':{const r=C.shares(order(id))[+k];await update({type:'foodPaid',orderId:id,name:r.name,on:!r.paid});break}
+ case 'foodPaid':{
+  if(!db.admin)throw Error('只有大師玩家可確認外送收款。')
+  const o=order(id),r=o&&C.shares(o)[+k]
+  if(!r)throw Error('找不到這筆餐費，請重新整理。')
+  if(r.amount===0){notice('此筆餐費為零元，免收款。');break}
+  const verb=r.paid?'改回未收款':'標記已收款'
+  const diner=dinerIdentity(o,r).name
+  if(confirm(verb+'？\n'+diner+'\n'+o.date+' · '+o.shop+' · 外送費 '+cash(r.amount)+'\n只變更這張訂單的「'+r.name+'」收款狀態，不影響入場費。'))await update({type:'foodPaid',orderId:id,name:r.name,on:!r.paid})
+  break
+ }
  case 'rename':{
  const item=order(id).items[+k]
  show('指定點餐人',`<form id="rename" data-order="${id}" data-index="${k}"><p>${h(item.label)} · ${cash(item.amount)}</p>${field('姓名或暱稱',input('name',item.name,'text','required maxlength="36" autofocus list="members"'))}<datalist id="members">${opts([...new Set(onDay(focus).flatMap(e=>e.people.map(p=>p.name)).filter(Boolean))],'')}</datalist><button class="btn primary wide">儲存並重算</button></form>`);break
@@ -815,6 +976,7 @@ async function submit(form,submitter){
  switch(form.getAttribute('id')){
  case 'matchDiners':{
   const assignments=[...form.querySelectorAll('select')].filter(el=>el.value).map(el=>({name:el.dataset.name,amount:+el.dataset.amount,member:el.value}))
+  if(assignments.length&&!confirmDinerLabels(order(form.dataset.order),assignments.map(a=>a.name)))return
   if(assignments.length)await update({type:'linkDiners',orderId:form.dataset.order,assignments,remember:!!v.remember})
   close();notice(assignments.length?'已連結 '+assignments.length+' 筆餐費。':'已保留訂單，尚未連結會員。');break
  }
@@ -827,24 +989,48 @@ async function submit(form,submitter){
  case 'addperson':await update({type:'add',code,name:v.name});detail(code);$('#addperson input')?.focus();break
  case 'guest':{
    const type=submitter?.name==='wait'?'waitlist':form.dataset.mode
-   await update({type,code,arrival:v.arrival,departure:v.departure,memo:v.memo,extra:v.count===undefined?undefined:Number(v.count)-1})
+   const draft=attendanceDraft(v)
+   let baseline
+   if(type==='attend'){
+     try{baseline=JSON.parse(form.dataset.attendanceBaseline||'null')}catch{}
+     if(!baseline?.id)throw Error('請重新開啟活動確認最新報名資料。')
+   }
+   try{
+     await update({type,code,arrival:draft.arrival,departure:draft.departure,memo:draft.memo,extra:draft.count===null?undefined:draft.count-1,...(baseline?{attendanceBaseline:baseline}:{})})
+   }catch(e){
+     // Only known rejected mutations may trigger a read. Never retry an uncertain write.
+     const message=String(e.message||''),capacity=/^(這場活動(已額滿|已截止|已結束)，目前無法報名。|只剩 \d+ 個名額，請減少同行人數。|名額不足，請減少同行人數。|活動已截止或結束。)$/.test(message)
+     const changed=message===attendanceConflict
+     const paymentLocked=type==='attend'&&message==='已收款或待核銷，無法調整同行人數。'&&(e.status===400||!HOSTED&&e.status===undefined)
+     if((e.status===undefined||e.status===400)&&(changed||capacity||paymentLocked)){
+       const current=db
+       try{
+         if(raw)restore()
+         else{const latest=await request({type:'load'});if(db!==current)return;db=live=latest;if(HOSTED)setNetworkStale(false)}
+       }catch(readError){if(db!==current)return;throw Error('未能讀取最新報名狀態。原草稿仍保留，請確認網路後重新開啟活動，再核對是否送出。')}
+       render()
+       detail(code,{draft,prefill:capacity&&type==='join',message:changed?'其他裝置的報名資料已更新。以下已載入最新資料，請重新核對。':paymentLocked?'付款核銷狀態已更新。已載入最新報名人數與費用，請重新核對。':'活動名額或報名狀態已更新，請確認最新狀態。'})
+       break
+     }
+     throw e
+   }
    detail(code);notice(type==='waitlist'?'已加入候補。':type==='join'?'已完成報名。':'已更新報名資料。');break
  }
  case 'claimForm':await update({type:'claim',ref:v.ref,amount:+v.amount,method:v.method,memo:v.memo});goto(5);notice('已送出，等候核銷。');break
  case 'wishForm':await update({type:'saveWish',id:v.id,cat:+v.cat,title:v.title,note:v.note,amount:Math.round(+v.amount*100)});close();notice(v.id?'許願籤已更新。':'已掛上許願樹。');break
  case 'grantForm':await update({type:'grantWish',id:v.id,date:v.date,label:v.label,amount:Math.round(+v.amount*100)});close();notice('願望實現！已記入支出。');break
  case 'claimManyForm':{
-  const n=await update({type:'claimMany',items:picked(form).map(el=>({ref:el.value,amount:+el.dataset.amount})),method:v.method,memo:v.memo})
+  const n=await update({type:'claimMany',items:checkedPicks(form).map(el=>({ref:el.value,amount:+el.dataset.amount})),method:v.method,memo:v.memo})
   goto(5);notice('已送出 '+n+' 筆，等候核銷。');break
  }
- case 'approveManyForm':{const n=await update({type:'approveClaims',ids:picked(form).map(el=>el.value)});close();notice('已核銷 '+n+' 筆，收款紀錄已更新。');break}
+ case 'approveManyForm':{const n=await update({type:'approveClaims',ids:checkedPicks(form).map(el=>el.value)});close();notice('已核銷 '+n+' 筆，收款紀錄已更新。');break}
  case 'decisionForm':await update({type:'review',...v});close();notice(v.decision==='rejected'?'已退回。':v.kind==='claim'?'已核銷，收款紀錄已更新。':'已核准，活動已開放報名。');break
  case 'partyForm':await update({type:'party',code,person:form.dataset.person,extra:Number(v.count)-1});detail(code);break
  case 'expenseForm':await update({type:'expense',id:v.id,date:v.date,cat:C.categories.indexOf(v.category),label:v.label,amount:Math.round(+v.amount*100)});goto(2,v.date);notice('已更新支出與本月結餘。');break
  case 'ratioForm':await update({type:'ratios',month:focus.slice(0,7),ratios:data.getAll('pct').map(Number)});close();notice('已更新本月預算。');break
  case 'linkForm':{
    const {kind,id,k}=form.dataset
-   if(kind==='foodLink'){const name=C.shares(order(id))[+k].name;await update({type:'linkFood',orderId:id,name,member:v.member,remember:!!v.remember});close();notice(v.member?'帳單已連結會員。':'已解除連結。')}
+   if(kind==='foodLink'){const o=order(id),name=C.shares(o)[+k].name;if(v.member&&!confirmDinerLabels(o,[name]))return;await update({type:'linkFood',orderId:id,name,member:v.member,remember:!!v.remember});close();notice(v.member?'帳單已連結會員。':'已解除連結。')}
    else{await update({type:kind==='memberAdd'?'add':'linkSeat',code:id,person:k,member:v.member});detail(id)}
    break
  }
@@ -854,15 +1040,25 @@ async function submit(form,submitter){
  case 'rename':await update({type:'rename',orderId:form.dataset.order,i:+form.dataset.index,name:v.name});close();break
  case 'manual':{
   const items=data.getAll('diner').map((name,i)=>({name,label:data.getAll('label')[i],qty:1,amount:Math.round(100*data.getAll('amount')[i])}))
-  const id=await update({type:'manual',order:{shop:v.shop,date:v.date,clock:v.clock,items,fees:[{label:'共同費用',amount:Math.round(100*v.fees)},{label:'折抵',amount:-Math.round(100*v.discount)}].filter(f=>f.amount)}});goto(3,v.date);matchDiners(order(id));break
+  const payload={type:'manual',order:{shop:v.shop,date:v.date,clock:v.clock,items,fees:[{label:'共同費用',amount:Math.round(100*v.fees)},{label:'折抵',amount:-Math.round(100*v.discount)}].filter(f=>f.amount)}}
+  if(!confirmDinerLabels(payload.order))return
+  let id
+  try{id=await update(payload)}
+  catch(e){
+    if(e.message!==C.manualOrderConflict)throw e
+    const amount=items.reduce((n,x)=>n+x.amount,0)+payload.order.fees.reduce((n,x)=>n+x.amount,0)
+    if(!confirm(e.message+'\n'+v.date+' '+v.clock+' · '+v.shop+' · '+cash(amount)+'\n點餐人：'+[...new Set(items.map(x=>x.name))].join('、')+'\n確認是不同的訂單才繼續；取消則不會新增。'))return
+    id=await update({...payload,separateManual:true})
+  }
+  goto(3,v.date);matchDiners(order(id));break
  }
  case 'login':adminKey=v.key;sessionStorage.setItem('tableday-admin',v.key);await start();break
  }
 }
 async function guard(fn){
  if(waiting)return
- waiting=true
- try{await fn()}catch(e){problem(e)}finally{waiting=false}
+ waiting=true;syncNetworkStatus()
+ try{await fn()}catch(e){problem(e)}finally{waiting=false;syncNetworkStatus()}
 }
 document.addEventListener('click',ev=>{
  const el=ev.target.closest('[data-act]')
@@ -875,6 +1071,7 @@ document.addEventListener('change',ev=>{const f=ev.target.form;if(f?.id==='event
 document.addEventListener('change',ev=>{if(ev.target.matches('[data-pick]'))syncPicks(ev.target.form)})
 document.addEventListener('change',ev=>guard(async()=>{
  const el=ev.target,v=el.value
+ if(el.id==='reportCompare'){reportCompareMonth=v;render();$('#reportCompare')?.focus();return}
  if(el.id==='focus'||el.id==='recent'){if(C.validDate(v))goto(page,v)}
  if(el.id==='trial'||el.id==='persona'){switchPerson(v,el.id==='persona');return}
  if(el.dataset.role){
@@ -995,5 +1192,15 @@ function finishLogin(){
  if(db.me&&initialEvent&&event(initialEvent))detail(initialEvent)
 }
 window.addEventListener('storage',ev=>{if(raw&&!modal&&ev.key==='tableday3:'+mode){restore();render()}})
-setInterval(async()=>{if(!raw&&db&&!waiting&&!modal&&!showSearch&&document.visibilityState==='visible'){try{const next=await request({type:'load',stamp:db.stamp});if(!next.unchanged&&!waiting&&!modal&&JSON.stringify(next)!==JSON.stringify(db)){db=live=next;render()}}catch{}}},15000)
+setInterval(async()=>{
+ if(raw||!db||waiting||modal||showSearch||refreshInFlight||document.visibilityState!=='visible')return
+ const current=db;refreshInFlight=true
+ try{
+   const next=await request({type:'load',stamp:current.stamp})
+   if(db!==current)return
+   setNetworkStale(false)
+   if(!next.unchanged&&!waiting&&!modal&&JSON.stringify(next)!==JSON.stringify(db)){db=live=next;render()}
+ }catch{if(db===current)setNetworkStale(true)}
+ finally{refreshInFlight=false}
+},15000)
 ;(HOSTED?hostedStart():start()).catch(problem)
