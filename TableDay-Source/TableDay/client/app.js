@@ -579,15 +579,31 @@ function whoLabel(){
 function arriveFields(p={}){
  return timeField('arrival','預計到達',p.arrival,true)+timeField('departure','預計離開',p.departure,true,true)+field('備註（選填，僅本人與活動管理者可見）',`<textarea name="memo" rows="2" maxlength="180" placeholder="例如：會晚到，請先開始。">${h(p.memo||'')}</textarea>`,'fullrow')
 }
-function detail(code){
+const attendanceBaseline=p=>({id:p.id,extra:p.extra||0,arrival:p.arrival||'',departure:p.departure||'',memo:p.memo||''})
+const attendanceConflict='報名資料已在其他裝置更新，請重新開啟活動確認最新資料。'
+function attendanceDraft(v){
+ return {count:v.count===undefined?null:Number(v.count),arrival:v.arrival||'',departure:v.departure||'',memo:v.memo||''}
+}
+function attendanceRecoveryNote(recovery){
+ if(!recovery)return ''
+ const d=recovery.draft,number=Number.isInteger(d.count)&&d.count>=1?d.count+' 人（含本人）':'未修改人數'
+ return `<div class="note" role="status"><b>${h(recovery.message)}</b><p>以下是剛才未送出的草稿，尚未寫入。請核對最新報名與費用後再決定是否送出。</p><p>人數：${h(number)} · 到達：${h(d.arrival||'依活動時間')} · 離開：${h(d.departure||'依活動時間')}<br>備註：${h(d.memo||'（無）')}</p></div>`
+}
+function detail(code,recovery=null){
  const e=event(code)
- if(!e||e.cancelled)return notice('找不到活動或已取消。')
+ if(!e||e.cancelled){
+   if(recovery)return show('活動已更新','<p>找不到活動或已取消，目前不能報名。</p>'+attendanceRecoveryNote(recovery),'detail:'+code)
+   return notice('找不到活動或已取消。')
+ }
  const mine=e.people.find(p=>p.mine),available=!e.closed&&['報名中','已額滿'].includes(status(e)),pendingWait=e.waitlist?.find(p=>p.mine),manage=e.manage
- const form=!db.admin&&!pendingWait&&(mine||available)?`<form id="guest" data-code="${code}" data-mode="${mine?'attend':'join'}" class="formgrid">${whoLabel()}
+ // Only an uncommitted new registration may retain its editable inputs on refresh.
+ // For an existing booking always display the latest values with the old draft separately.
+ const d=recovery?.draft,prefill=recovery?.prefill&&!mine&&!pendingWait&&available&&Number.isInteger(d?.count)&&d.count>=1&&d.count<=e.cap?{extra:d.count-1,arrival:d.arrival,departure:d.departure,memo:d.memo}:null
+ const form=!db.admin&&!pendingWait&&(mine||available)?`<form id="guest" data-code="${code}" data-mode="${mine?'attend':'join'}"${mine?' data-attendance-baseline="'+h(JSON.stringify(attendanceBaseline(mine)))+'"':''} class="formgrid">${whoLabel()}
  ${mine?`<div class="split fullrow"><b>${mine.free||!e.fee?'免收費':mine.paid?'已核銷':mine.waiting?'待核銷':'待付 '+cash(e.fee*C.party(mine))}</b>${!mine.free&&!mine.paid&&e.fee&&!mine.waiting?btn('claim:'+mine.id,'我已付款，申請核銷','wallet','link'):btn('page:5','查看帳單','','link')}</div>`:''}
  ${mine?.waiting&&status(e)!=='已結束'?'<p class="hint fullrow">目前已申請核銷，暫時不能取消報名或更改人數。若尚未付款或申請有誤，請先到「我的帳單」撤回核銷申請，再回到活動調整；若已付款請先聯絡屋主。</p>':''}
  ${mine?.paid&&status(e)!=='已結束'?'<p class="hint fullrow">收款已確認，如需取消報名或更改人數，請洽屋主處理。</p>':''}
- ${status(e)==='已結束'?'<p class="fullrow">本次活動已結束。</p>':partyFields(e,mine,!!(mine?.paid||mine?.waiting))+arriveFields(mine)+(mine?'<button class="btn primary fullrow">更新報名資料</button>':joinButtons(e))}</form>
+ ${status(e)==='已結束'?'<p class="fullrow">本次活動已結束。</p>':partyFields(e,mine||prefill||undefined,!!(mine?.paid||mine?.waiting))+arriveFields(mine||prefill||undefined)+(mine?'<button class="btn primary fullrow">更新報名資料</button>':joinButtons(e,prefill?C.party(prefill):1))}</form>
  ${mine&&!mine.paid&&!mine.waiting&&status(e)!=='已結束'?btn('leave:'+code,'取消報名','','link danger wide'):''}`:pendingWait?'':e.closed&&status(e)!=='已結束'?'<p>報名已截止，目前不開放報名或新增候補。</p>':status(e)==='已結束'?'<p>本次活動已結束。</p>':'<p>目前無法報名。</p>'
  const waitInfo=pendingWait?`<div class="note">已加入候補 · 第 ${e.waitPosition} 順位 · 共 ${C.party(pendingWait)} 人${e.closed&&status(e)!=='已結束'?' · 報名已截止，仍可取消候補':''} ${btn('leaveWaitlist:'+code,'取消候補','','link danger')}</div>`:''
  const waitManager=manage?`<div class="split divider"><h3>候補名單</h3><b>${e.waitCount||0} 組</b></div>${(e.waitlist||[]).map((p,i,list)=>{
@@ -600,7 +616,7 @@ function detail(code){
  ${manage?`<div class="inline tools">${btn('edit:'+code,'編輯','edit','outline small')}${db.admin?btn('share:'+code,OFFLINE?'複製本機活動':'分享活動','share','outline small'):''}${raw&&mode==='demo'?btn('askjoin:'+code,'模擬參加','line','outline small'):''}</div>`:''}
  <div class="split divider"><h3>${manage?'報名名單':mine?'已報名':'參加活動'}</h3><b>${C.seats(e)} / ${e.cap} 人</b></div>
  ${manage?`<form id="addperson" class="addperson" data-code="${code}">${input('name','','text','maxlength="24" required placeholder="輸入朋友的暱稱"')}<button class="btn primary">${ic('plus')}新增</button></form>${db.contacts.length?btn('memberAdd:'+code,'從會員名單加入','users','link'):''}${e.people.map(p=>payRow(e,p,true)).join('')||empty('還沒有人報名','users')}
- <div class="split bottom"><span>已收 ${cash(sums([e]).paid)} / ${cash(sums([e]).due)}</span>${btn('cancelEvent:'+code,'取消活動','','link danger')}</div>`:''}${!db.admin?form+waitInfo:''}${waitManager}`,'detail:'+code)
+ <div class="split bottom"><span>已收 ${cash(sums([e]).paid)} / ${cash(sums([e]).due)}</span>${btn('cancelEvent:'+code,'取消活動','','link danger')}</div>`:''}${attendanceRecoveryNote(recovery)}${!db.admin?form+waitInfo:''}${waitManager}`,'detail:'+code)
 }
 function account(){
  const me=db.me
@@ -651,9 +667,9 @@ function share(code){
  const value=(e?C.info(e)+'\n'+(e.note||'')+'\n':'')+(online?location.origin+'/#invite='+db.invite+(e?'&event='+code:'')+(!HOSTED||db.lineChat?'\n\n加入官方帳號後，私訊傳送以下指令\n加入 '+db.invite:''):e?(OFFLINE?'請在模擬私訊輸入':'請私訊助手')+'「參加 '+code+'」，如有同行者可用「參加 '+code+' +2」。':'')
  show(OFFLINE?'複製本機活動':'邀請朋友',`<p>${OFFLINE?'目前僅可複製試用活動內容；這不是正式報名邀請，資料不會同步。':online?'持有邀請連結即可加入。請只交給信任的朋友。':'目前可複製活動內容，並在模擬私訊試跑。'}</p><textarea rows="7" readonly id="sharetext">${h(OFFLINE?'本機試用資料，非正式報名邀請。\n'+value:value)}</textarea>${btn('copytext','複製內容','copy','primary wide')}${e&&raw&&mode==='demo'?btn('askjoin:'+code,'用朋友身分體驗','line','outline wide'):''}`)
 }
-function joinButtons(e){
+function joinButtons(e,count=1){
  const left=e.cap-C.seats(e)
- return `<button class="btn primary fullrow" data-seats="${left}" ${left?'':'disabled'}>${left?'確認參加':'已額滿'}</button><button name="wait" class="btn outline fullrow">加入候補</button>`
+ return `<button class="btn primary fullrow" data-seats="${left}" ${left>=count?'':'disabled'}>${!left?'已額滿':count>left?'僅剩 '+left+' 席，可加入候補':'確認參加'}</button><button name="wait" class="btn outline fullrow">加入候補</button>`
 }
 function partyFields(e,p={},locked=false){
  const n=C.party(p),fee=p.free?0:e.fee
@@ -668,7 +684,7 @@ function partyFields(e,p={},locked=false){
 }
 function syncParty(el,step=0){
  const box=el.closest('.partyBox'),max=Number(el.max)
- if(step&&!el.disabled)el.value=Math.min(max,Math.max(1,Math.round(Number(el.value)||1)+step))
+ if(step&&!el.disabled){const n=Number(el.value);el.value=el.value===''||!Number.isFinite(n)?1:Math.min(max,Math.max(1,Math.round(n)+step))}
  const n=Number(el.value),valid=Number.isInteger(n)&&n>=1&&n<=max
  box.querySelector('[data-step="-1"]').disabled=el.disabled||n<=1
  box.querySelector('[data-step="1"]').disabled=el.disabled||n>=max
@@ -941,7 +957,30 @@ async function submit(form,submitter){
  case 'addperson':await update({type:'add',code,name:v.name});detail(code);$('#addperson input')?.focus();break
  case 'guest':{
    const type=submitter?.name==='wait'?'waitlist':form.dataset.mode
-   await update({type,code,arrival:v.arrival,departure:v.departure,memo:v.memo,extra:v.count===undefined?undefined:Number(v.count)-1})
+   const draft=attendanceDraft(v)
+   let baseline
+   if(type==='attend'){
+     try{baseline=JSON.parse(form.dataset.attendanceBaseline||'null')}catch{}
+     if(!baseline?.id)throw Error('請重新開啟活動確認最新報名資料。')
+   }
+   try{
+     await update({type,code,arrival:draft.arrival,departure:draft.departure,memo:draft.memo,extra:draft.count===null?undefined:draft.count-1,...(baseline?{attendanceBaseline:baseline}:{})})
+   }catch(e){
+     // Only known rejected mutations may trigger a read. Never retry an uncertain write.
+     const message=String(e.message||''),capacity=/^(這場活動(已額滿|已截止|已結束)，目前無法報名。|只剩 \d+ 個名額，請減少同行人數。|名額不足，請減少同行人數。|活動已截止或結束。)$/.test(message)
+     const changed=message===attendanceConflict
+     if((e.status===undefined||e.status===400)&&(changed||capacity)){
+       const current=db
+       try{
+         if(raw)restore()
+         else{const latest=await request({type:'load'});if(db!==current)return;db=live=latest;if(HOSTED)setNetworkStale(false)}
+       }catch(readError){if(db!==current)return;throw Error('未能讀取最新報名狀態。原草稿仍保留，請確認網路後重新開啟活動，再核對是否送出。')}
+       render()
+       detail(code,{draft,prefill:capacity&&type==='join',message:changed?'其他裝置的報名資料已更新。以下已載入最新資料，請重新核對。':'活動名額或報名狀態已更新，請確認最新狀態。'})
+       break
+     }
+     throw e
+   }
    detail(code);notice(type==='waitlist'?'已加入候補。':type==='join'?'已完成報名。':'已更新報名資料。');break
  }
  case 'claimForm':await update({type:'claim',ref:v.ref,amount:+v.amount,method:v.method,memo:v.memo});goto(5);notice('已送出，等候核銷。');break
