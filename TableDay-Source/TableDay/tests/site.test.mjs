@@ -239,6 +239,37 @@ site('linking LINE keeps the member, shares private chat, and can be undone',asy
   assert.equal((await amy.auth('unlinkLine')).status,200)
   view=(await amy.club({type:'load'})).data;assert.deepEqual([view.me.id,view.me.kind,view.bills.length],[before,'web',1])
 })
+site('hosted LINE help and file replies direct members to the website, with no receipt download or posting',async()=>{
+  const {env,visitor,invite,owner}=await open(lineEnv),line=fakeLine(env)
+  await viaLine(visitor(),{invite})
+  const mock=env.lineFetch,downloads=[]
+  env.lineFetch=async(u,o)=>{
+    if(u.endsWith('/content')){downloads.push(u);throw Error('Hosted LINE must not download attachments')}
+    return mock(u,o)
+  }
+  const before=(await owner.club({type:'load'})).data.orders
+  assert.equal((await whisper(env,'說明','help')).status,200)
+  assert.match(line.sent.at(-1),/外送分帳.*5 MB/)
+  assert.ok(line.sent.at(-1).includes(origin+'/#page=3'))
+  assert.doesNotMatch(line.sent.at(-1),/傳送 Uber Eats PDF 建立分帳/)
+  async function file(name,size,id,source={type:'user',userId:sub}){
+    const body=JSON.stringify({events:[{type:'message',replyToken:'r',webhookEventId:id,source,message:{type:'file',id,fileName:name,fileSize:size}}]})
+    return app.fetch(new Request(origin+'/api/line/webhook',{method:'POST',headers:{'x-line-signature':createHmac('sha256','chat-secret').update(body).digest('base64')},body}),env)
+  }
+  for(const [name,size,id] of [['receipt.pdf',500,'file1'],['receipt.jpg',500,'file2'],['large.pdf',6*1024*1024,'file3']]){
+    assert.equal((await file(name,size,id)).status,200)
+    assert.match(line.sent.at(-1),/未入帳.*外送分帳/)
+    assert.match(line.sent.at(-1),/LINE 私訊不支援直接匯入/)
+    assert.ok(line.sent.at(-1).includes(origin+'/#page=3'))
+  }
+  const count=line.sent.length
+  await file('group.pdf',500,'group',{type:'group',groupId:'g',userId:sub})
+  assert.equal(line.sent.length,count)
+  await file('unlinked.pdf',500,'unknown',{type:'user',userId:'U'+'b'.repeat(32)})
+  assert.match(line.sent.at(-1),/邀請指令/)
+  assert.equal(downloads.length,0)
+  assert.deepEqual((await owner.club({type:'load'})).data.orders,before)
+})
 site('an already registered LINE is never merged into another member',async()=>{
   const {env,visitor,invite,join}=await open(lineEnv);fakeLine(env)
   await viaLine(visitor(),{invite});const amy=await join('小晴','amy')

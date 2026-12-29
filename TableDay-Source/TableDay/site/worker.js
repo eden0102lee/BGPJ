@@ -417,7 +417,7 @@ export default {
   async scheduled(_event,env){await monthlyBackup(env)},
   async fetch(req,env){
     const url=new URL(req.url),path=url.pathname
-    env={...env,PDF_ON_WEB:true,LINE_TEST_USER_ID:'',isSuspended:user=>suspended(env,user)}
+    env={...env,PDF_ON_WEB:true,WEB_RECEIPT_URL:url.origin+'/#page=3',LINE_TEST_USER_ID:'',isSuspended:user=>suspended(env,user)}
     if(!path.startsWith('/api/'))return new Response(notFound,{status:404,headers:{'Content-Type':'text/html; charset=utf-8','X-Content-Type-Options':'nosniff'}})
     try{
       if(path==='/api/auth/line/callback'&&req.method==='GET')return await lineCallback(req,env)
