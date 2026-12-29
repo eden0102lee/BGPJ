@@ -37,6 +37,7 @@ function tableDay(){
     for(const field of ['members','claims','proposals','history','seen','expenses'])s[field]??=[]
     s.dinerAliases??=[]
     s.reminders??=[]
+    s.wishes??=[]
     s.ratios??={}
     // Existing narrowly scoped staff are not silently granted wider publishing rights.
     for(const m of s.members){
@@ -76,6 +77,19 @@ function tableDay(){
     s.orders[0].links=[{name:'阿凱',member:s.members[1].id,id:uid()}]
     apply(s,{type:'propose',event:{title:'週末合作解謎團',date:plus(day(),3),start:'14:00',end:'18:00',art:2,cap:6,fee:10000,note:'歡迎第一次玩的朋友。'}},'sim-1',false)
     apply(s,{type:'claim',ref:people[3].id,method:'轉帳',memo:'入場費已轉帳'},'sim-3',false)
+    const wish=(who,cat,title,note,amount,votes)=>{
+      const id=apply(s,{type:'saveWish',cat,title,note,amount},'sim-'+who,false)
+      for(const v of votes)v==='owner'?apply(s,{type:'voteWish',id,on:true}):apply(s,{type:'voteWish',id,on:true},'sim-'+v,false)
+      return id
+    }
+    wish(0,1,'璀璨寶石對決','兩個人來的時候也有得玩',69000,[1,2,3,'owner'])
+    wish(1,0,'大桌的吊燈換亮一點','晚上看卡片文字有點吃力',120000,[0,2,3])
+    wish(2,2,'補充桌遊點心','不沾手的餅乾優先',30000,[0,1])
+    wish(3,1,'骰盤兩個','骰子常常滾到桌下',40000,[0])
+    wish(0,2,'公用濕紙巾','',0,[])
+    wish(1,1,'卡套補貨','常用尺寸都快用完了',25000,[])
+    const got=wish(2,0,'窗邊加裝小風扇','',0,[0,1,3])
+    apply(s,{type:'grantWish',id:got,date:day(),label:'窗邊小風扇',amount:59000})
     return s
   }
   function shares(o){return R.split(o,o.method).map(r=>({...r,paid:o.paid.includes(r.name)}))}
@@ -217,6 +231,47 @@ function tableDay(){
     }
     return targets.length
   }
+  const wishLimit=3
+  const openWish=(s,id)=>s.wishes.find(w=>w.id===id&&w.state==='open')||fail('這張許願籤已實現或移除。')
+  function wishAction(s,me,a){
+    if(!me)fail('請先以玩家身分登入。')
+    if(a.type==='saveWish'){
+      const old=a.id?openWish(s,a.id):null
+      if(old&&old.author!==me.id)fail('只能修改自己的許願籤。')
+      if(!old&&s.wishes.filter(w=>w.state==='open'&&w.author===me.id).length>=wishLimit)fail('每人最多 '+wishLimit+' 張許願籤，請先修改或移除原有的籤。')
+      const data={cat:num(a.cat,0,2),title:clean(a.title,40),note:clean(a.note||'',150,true),amount:num(a.amount??0)}
+      if(old){Object.assign(old,data,{edited:now()});return old.id}
+      const wish={id:uid(),author:me.id,name:me.name,...data,votes:[],state:'open',sent:now()}
+      s.wishes.push(wish);return wish.id
+    }
+    const wish=openWish(s,a.id)
+    if(a.type==='voteWish'){
+      if(wish.author===me.id)fail('不能附議自己的許願籤。')
+      wish.votes=wish.votes.filter(id=>id!==me.id)
+      if(a.on===true)wish.votes.push(me.id)
+      return wish.votes.length
+    }
+    if(a.type==='removeWish'){
+      if(wish.author!==me.id&&!rights(me.role).money)fail('只能移除自己的許願籤。')
+      s.wishes=s.wishes.filter(w=>w!==wish);return '已移除許願籤。'
+    }
+    // Granting books a real expense. The gift under the tree always reads from that expense.
+    if(!rights(me.role).money)fail('只有大師玩家可以核准支出。')
+    if(!validDate(a.date))fail('請選擇支出日期。')
+    const row={id:uid(),date:a.date,cat:wish.cat,label:clean(a.label,80),amount:num(a.amount,1)}
+    s.expenses.unshift(row)
+    Object.assign(wish,{state:'granted',expense:row.id,granted:now()})
+    return row.id
+  }
+  // Names are visible to the wisher and the owner only, like the attendance lists.
+  function wishList(s,me,admin){
+    return s.wishes.map(({author,name,votes,expense,...w})=>{
+      const spent=expense&&s.expenses.find(x=>x.id===expense)
+      return {...w,votes:votes.length,mine:!!me&&author===me.id,voted:!!me&&votes.includes(me.id),
+        ...(admin||me&&author===me.id?{name:byId(s,author)?.name||name}:{}),
+        ...(spent?{cat:spent.cat,expense:{date:spent.date,label:spent.label,amount:spent.amount}}:{})}
+    }).sort((a,b)=>b.votes-a.votes||a.sent.localeCompare(b.sent))
+  }
   const payMethods=['轉帳','現金','LINE Pay','其他']
   // Most used in the member's last ten submissions, the latest one wins a tie. A batch counts once.
   function usualMethod(s,m){
@@ -288,7 +343,7 @@ function tableDay(){
     Object.assign(item,{state:a.decision,decided:now(),reviewer:me.name,reviewerId:me.id,reason})
     return item.code||item.id
   }
-  const categories=['水電費','桌遊支出','雜項']
+  const categories=['場地費','桌遊支出','雜項']
   function actuals(s,month){
     const expenses=s.expenses.filter(x=>x.date.startsWith(month)).sort((a,b)=>b.date.localeCompare(a.date))
     const income=s.events.filter(e=>!e.cancelled&&e.date.startsWith(month)).map(e=>({
@@ -397,6 +452,7 @@ function tableDay(){
       return submitClaims(s,me,a.items,a).length
     }
     if(a.type==='approveClaims'&&me)return approveClaims(s,me,a.ids)
+    if(['saveWish','voteWish','removeWish','grantWish'].includes(a.type))return wishAction(s,me,a)
     if(a.type==='remind'){
       if(!rights(me?.role).money)fail('只有屋主可以提醒未繳會員。')
       return remind(s,a.members)
@@ -476,7 +532,10 @@ function tableDay(){
     }
     if(a.type==='deleteExpense'){
       if(!s.expenses.some(x=>x.id===a.id))fail('找不到支出。')
-      s.expenses=s.expenses.filter(x=>x.id!==a.id);return '已刪除支出。'
+      s.expenses=s.expenses.filter(x=>x.id!==a.id)
+      // Undoing the purchase puts the wish back on the tree with its votes.
+      for(const w of s.wishes)if(w.expense===a.id){w.state='open';delete w.expense;delete w.granted}
+      return '已刪除支出。'
     }
     if(a.type==='ratios'){
       if(!validDate(a.month+'-01')||!Array.isArray(a.ratios)||a.ratios.length!==3||a.ratios.reduce((a,r)=>a+num(r,0,100),0)!==100)fail('三項比例請填整數，合計需為 100%。')
@@ -580,7 +639,7 @@ function tableDay(){
     const dinerAliases=s.dinerAliases.filter(x=>me&&x.user===me.id&&byId(s,x.member))
       .map(({id,name,member})=>({id,name,member,display:byId(s,member).name}))
     return {events,admin,dinerAliases,me:me?tag(me):null,caps,orders,reports,contacts:admin||caps.publish||orders.length?s.members.map(m=>({id:m.id,name:m.name})):[],invite:admin?s.invite:'',next:admin?s.next:null,
-      members:admin?s.members.map(tag):[],history:admin?s.history.slice(0,100):[],bills:bills(s,me),reminder:reminderFor(s,me),usualMethod:usualMethod(s,me),dues:caps.money?dues(s):[],unlinkedDues:caps.money?unlinkedDues(s):[],
+      members:admin?s.members.map(tag):[],history:admin?s.history.slice(0,100):[],bills:bills(s,me),reminder:reminderFor(s,me),usualMethod:usualMethod(s,me),wishes:wishList(s,me,admin),dues:caps.money?dues(s):[],unlinkedDues:caps.money?unlinkedDues(s):[],
       paymentRecords:caps.paymentRead?paymentRecords(s):[],claims:s.claims.filter(c=>caps.money||c.author===me?.id),
       proposals:s.proposals.filter(p=>caps.requests||p.author===me?.id)}
   }
@@ -731,5 +790,5 @@ function tableDay(){
     if(!admin)out.push(['申請開團','開團 教學'])
     return out.slice(0,13)
   }
-  return {payMethods,dinerAlias,suggestedMembers,defaultFee,canManage,seats,party,categories,monthReport,R,uid,fresh,demo,names,day,plus,clock,validDate,dateText,status,cash,apply,view,join,sorted,bot,addOrder,shares,bill,info,upgrade,roles,venue,actor,register,rights,queue,personas,seedProfiles,quick,conflict,ref,timeOK,stateName,lineEndpoint}
+  return {wishLimit,payMethods,dinerAlias,suggestedMembers,defaultFee,canManage,seats,party,categories,monthReport,R,uid,fresh,demo,names,day,plus,clock,validDate,dateText,status,cash,apply,view,join,sorted,bot,addOrder,shares,bill,info,upgrade,roles,venue,actor,register,rights,queue,personas,seedProfiles,quick,conflict,ref,timeOK,stateName,lineEndpoint}
 }

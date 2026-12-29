@@ -226,6 +226,22 @@ test('standalone single-file UI templates and simulated chat',async()=>{
  exec('switchPerson(0);detail("103")');assert.match(querySelector('#layer').innerHTML,/加入候補/)
  
  exec("switchPerson(-1);reviewPane='members';goto(4)");assert.ok(querySelector('#root').innerHTML.includes('權限說明'))
+ // In a browser, form.id is the hidden input when a field is named "id".
+ ctx.FormData=class{constructor(f){this.f=f}*[Symbol.iterator](){yield* Object.entries(this.f.values)}}
+ const send=(id,values)=>{ctx.testForm={id:{value:values.id},getAttribute:()=>id,dataset:{},values};return exec('submit(testForm)')}
+ await send('expenseForm',{id:'',date:c.day(),category:'場地費',label:'回歸測試支出',amount:'12'})
+ assert.ok(exec("db.reports[day().slice(0,7)].expenses.some(x=>x.label==='回歸測試支出'&&x.amount===1200)"))
+ const claim=exec("db.claims.find(x=>x.state==='pending').id")
+ await send('decisionForm',{kind:'claim',id:claim,decision:'approved'})
+ assert.equal(exec("db.claims.find(x=>x.id==="+JSON.stringify(claim)+").state"),'approved')
+ exec('goto(6)');const tree=querySelector('#root').innerHTML
+ assert.equal(tree.match(/class="ornament /g).length,6);assert.equal(tree.match(/class="gift"/g).length,1);assert.match(tree,/願望清單/)
+ await send('grantForm',{id:exec("db.wishes[0].id"),date:c.day(),label:'測試禮物',amount:'100'})
+ assert.equal(querySelector('#root').innerHTML.match(/class="gift"/g).length,2)
+ exec('switchPerson(1)')
+ await send('wishForm',{id:'',cat:'2',title:'<b>第三張</b>',note:'',amount:''})
+ exec('goto(6)')
+ assert.match(querySelector('#root').innerHTML,/&lt;b&gt;第三張/);assert.doesNotMatch(querySelector('#root').innerHTML,/<b>第三張|data-act="grantWish|data-act="wish"/)
 })
 
 test('ten minute venue slots, member proposals and conflict on second approval',()=>{
@@ -765,4 +781,87 @@ test('usual payment method follows the member own submissions and stays private'
  // A prefilled choice is only a default.
  run({type:'claim',...pick(mine().bills[0]),method:'現金'})
  assert.equal(s.claims[0].method,'現金')
+})
+function wishing(){
+ const s=c.seedProfiles(c.fresh()),run=(a,i=0)=>c.apply(s,a,'sim-'+i,false),own=a=>c.apply(s,a)
+ const wish=(i,title='願望',cat=1)=>run({type:'saveWish',cat,title,amount:50000},i)
+ return {s,run,own,wish,see:(i=0)=>c.view(s,'sim-'+i,false).wishes,host:()=>c.view(s,'host',true)}
+}
+test('every player keeps at most three open wishes and edits only their own',()=>{
+ const {s,run,own,wish,see,host}=wishing(),ids=[wish(0,'甲'),wish(0,'乙'),wish(0,'丙')]
+ assert.throws(()=>wish(0,'丁'),/最多 3 張/)
+ wish(1,'別人的');own({type:'saveWish',cat:0,title:'屋主的'})
+ assert.equal(run({type:'saveWish',id:ids[0],cat:2,title:'甲改',note:'說明',amount:0}),ids[0])
+ const mine=see().find(w=>w.id===ids[0])
+ assert.equal(mine.title,'甲改');assert.equal(mine.cat,2);assert.ok(mine.edited);assert.equal(see().length,5)
+ assert.throws(()=>run({type:'saveWish',id:ids[0],cat:1,title:'偷改'},1),/自己/)
+ assert.throws(()=>own({type:'saveWish',id:ids[0],cat:1,title:'偷改'}),/自己/)
+ assert.throws(()=>run({type:'removeWish',id:ids[0]},1),/自己/)
+ for(const bad of [{cat:3},{cat:'1'},{title:''},{amount:-1},{amount:1.5}])assert.throws(()=>run({type:'saveWish',cat:1,title:'x',...bad},2))
+ assert.throws(()=>c.apply(s,{type:'saveWish',cat:1,title:'x'},'stranger',false),/登入/)
+ run({type:'removeWish',id:ids[1]});wish(0,'丁')
+ own({type:'removeWish',id:ids[2]})
+ // Only the wisher and the owner see who asked.
+ assert.equal(see(1).find(w=>w.id===ids[0]).name,undefined);assert.equal(see(0).find(w=>w.id===ids[0]).name,'小晴')
+ assert.equal(host().wishes.find(w=>w.id===ids[0]).name,'小晴')
+ assert.ok(!JSON.stringify(see(1)).includes(s.members[0].id))
+})
+test('seconding counts each member once, never the wisher, and can be taken back',()=>{
+ const {s,run,own,wish,see}=wishing(),a=wish(0,'先'),b=wish(1,'後')
+ const vote=(i,id,on=true)=>run({type:'voteWish',id,on},i)
+ assert.throws(()=>vote(0,a),/自己/)
+ vote(2,b);assert.equal(vote(2,b),1);assert.equal(own({type:'voteWish',id:b,on:true}),2)
+ assert.deepEqual(see().map(w=>[w.title,w.votes]),[['後',2],['先',0]])
+ assert.equal(see(2)[0].voted,true);assert.equal(see(3)[0].voted,false)
+ assert.equal(vote(2,b,false),1)
+ assert.throws(()=>vote(2,'missing'),/已實現或移除/)
+ assert.equal(s.wishes.length,2)
+})
+test('the owner grants a wish as a public expense, and deleting it restores the ornament',()=>{
+ const {s,run,own,wish,see,host}=wishing(),id=wish(0,'場地風扇',0);wish(0);wish(0)
+ run({type:'voteWish',id,on:true},1)
+ own({type:'role',id:s.members[2].id,role:'super'})
+ const grant={type:'grantWish',id,date:c.day(),label:'風扇',amount:59000}
+ for(const i of [0,2])assert.throws(()=>run(grant,i),/大師玩家/)
+ for(const bad of [{date:'x'},{amount:0},{label:''}])assert.throws(()=>own({...grant,...bad}))
+ assert.equal(s.expenses.length,0);assert.equal(see().find(w=>w.id===id).state,'open')
+ const expense=own(grant),gift=see(1).find(w=>w.id===id)
+ assert.equal(gift.state,'granted');assert.deepEqual(gift.expense,{date:c.day(),label:'風扇',amount:59000})
+ const cat=host().reports[c.day().slice(0,7)].cats[0]
+ assert.equal(cat.label,'場地費');assert.equal(cat.spent,59000)
+ assert.throws(()=>own(grant),/已實現/);assert.equal(s.expenses.length,1)
+ assert.throws(()=>run({type:'voteWish',id,on:true},3));assert.throws(()=>run({type:'saveWish',id,cat:0,title:'改'}))
+ // A granted wish frees its slot. Later corrections to the expense show on the gift.
+ wish(0,'新的')
+ own({type:'expense',id:expense,date:c.day(),cat:0,label:'風扇兩台',amount:99000})
+ assert.equal(see().find(w=>w.id===id).expense.amount,99000)
+ own({type:'deleteExpense',id:expense})
+ const back=see().find(w=>w.id===id)
+ assert.equal(back.state,'open');assert.equal(back.votes,1);assert.equal(back.expense,undefined)
+})
+test('ornaments with more votes always hang higher and never overlap',()=>{
+ const html=fs.readFileSync('dist/tableday.html','utf8'),src=html.match(/const boughs=[\s\S]*?\n}\n/)[0]
+ const hang=vm.runInNewContext(src+';hang')
+ for(let n=0;n<=22;n++)for(let k=0;k<30;k++){
+  const wishes=Array.from({length:n},(_,i)=>({id:i,votes:(i*7+k*3)%(k%9+1)})).sort((a,b)=>b.votes-a.votes)
+  const spots=hang(wishes)
+  assert.equal(spots.length,Math.min(n,15))
+  spots.forEach((a,i)=>spots.slice(i+1).forEach(b=>{
+   if(a.w.votes>b.w.votes)assert.ok(a.y<b.y)
+   assert.ok(Math.hypot(a.x-b.x,a.y-b.y)>=70)
+  }))
+ }
+ const [one]=hang([{votes:0}]),[star]=hang([{votes:5}])
+ assert.ok(star.y<one.y)
+})
+test('HTTP wishes use the signed-in member and hide other names',async()=>{
+ const env={DB:mockDB(),ADMIN_KEY:c.uid()},host=c.uid(),a=c.uid(),b=c.uid()
+ const {invite}=(await call(env,{type:'load'},host,'',true)).data
+ await call(env,{type:'profile',name:'甲某'},a,invite);await call(env,{type:'profile',name:'乙某'},b,invite)
+ const id=(await call(env,{type:'saveWish',cat:1,title:'新桌遊',author:'owner'},a,invite)).data.result
+ const voted=(await call(env,{type:'voteWish',id,on:true},b,invite)).data
+ assert.equal(voted.wishes[0].votes,1);assert.ok(!JSON.stringify(voted.wishes).includes('甲某'))
+ const grant={type:'grantWish',id,date:c.day(),label:'新桌遊',amount:80000,admin:true}
+ assert.equal((await call(env,grant,b,invite)).status,400)
+ assert.equal((await call(env,grant,host,'',true)).data.wishes[0].state,'granted')
 })

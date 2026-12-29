@@ -1,4 +1,5 @@
 const icons={
+tree:'M12 2l5 6h-3l5 6h-4l4 5H5l4-5H5l5-6H7zM12 19v3',
 grid:'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z',
 calendar:'M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2M7 3v4m10-4v4M3 10h18M7 14h2m3 0h2m-7 3h2',
 wallet:'M19 8V5.5A1.5 1.5 0 0 0 17.5 4H6a3 3 0 0 0 0 6h15v10H6a3 3 0 0 1-3-3V7m18 6h-5v4h5',
@@ -81,3 +82,22 @@ function avatar(name,i=0){
   const c=['#ffdfac','#c8ded7','#fbc8b7','#d9ceef','#c9dafc','#f1ce96'][i%6],hair=['#573b2d','#242c31','#7d443a','#423443','#b87037','#343328'][i%6]
   return `<svg aria-hidden="true" viewBox="0 0 40 40" class="avatar"><circle cx="20" cy="20" r="20" fill="${c}"/><path d="M5 38q2-8 15-8t15 8q-15 5-30 0" fill="${['#46967e','#d68147','#fff9e3','#917ac2'][i%4]}"/><path d="M7 28Q2 5 19 5q18-1 15 23l-8 4H12z" fill="${hair}"/><path d="M9 17q5 0 9-7 4 7 13 7v5q0 10-11 10T9 22z" fill="#ffdab2"/><g stroke="#30281f" fill="none" stroke-width="1.6" stroke-linecap="round"><path d="M15 20v1m10-1v1m-7 5q2 2 4 0"/>${i%3===1?'<circle cx="14" cy="21" r="4"/><circle cx="26" cy="21" r="4"/><path d="M18 21h4"/>':''}</g></svg>`
 }
+
+// One ornament per budget: a house for the venue, a die for games, a bauble for everything else.
+function ornament(cat,gift=false){
+ const line='stroke="#143e32" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"'
+ if(gift)return `<svg viewBox="0 0 64 64" aria-hidden="true"><g ${line}><path fill="${['#e2604c','#f2b63f','#8a81bd'][cat]}" d="M9 28h46v29H9z"/><path fill="${['#f07f6b','#ffcf66','#a69ed6'][cat]}" d="M5 19h54v11H5z"/><path fill="#fff6df" d="M27 19h10v38H27z"/><path fill="#fff6df" d="M32 19C20 19 14 6 22 5s10 14 10 14 2-13 10-14 2 14-10 14z"/></g></svg>`
+ const body=[
+  '<path fill="#fff3d6" d="M14 32h36v25H14z"/><path fill="#e2604c" d="M8 34 32 14l24 20z"/><path fill="#f2b63f" d="M27 43h10v14H27z"/><path d="M19 40h3m20 0h3" />',
+  '<path fill="#ffd65c" d="M13 20h38v37H13z"/><g fill="#143e32" stroke="none"><circle cx="22" cy="29" r="3.6"/><circle cx="42" cy="29" r="3.6"/><circle cx="32" cy="38.500" r="3.6"/><circle cx="22" cy="48" r="3.6"/><circle cx="42" cy="48" r="3.6"/></g>',
+  '<circle fill="#a69ed6" cx="32" cy="38" r="20"/><path fill="none" d="M13 34q9 7 19 0t19 0M15 45q8 6 17 0t17 0"/><circle fill="#fff" stroke="none" cx="25" cy="27" r="3.500"/>'
+ ][cat]
+ return `<svg viewBox="0 0 64 64" aria-hidden="true"><g ${line}><path fill="none" d="M32 2v10"/>${body}<path fill="#f2b63f" d="M28 9h8v7h-8z"/></g></svg>`
+}
+const firTree=`<svg class="fir" viewBox="0 0 600 660" aria-hidden="true"><ellipse cx="300" cy="606" rx="292" ry="50" fill="#fff"/><g fill="#fff" opacity=".9"><circle cx="58" cy="118" r="5"/><circle cx="118" cy="252" r="4"/><circle cx="42" cy="372" r="6"/><circle cx="154" cy="70" r="4"/><circle cx="462" cy="92" r="5"/><circle cx="538" cy="196" r="6"/><circle cx="494" cy="300" r="4"/><circle cx="568" cy="410" r="5"/></g>
+<g stroke="#143e32" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"><path fill="#a5673f" d="M272 540h56v60q-28 9-56 0z"/>
+<path fill="#17714f" d="M300 270 556 548q-42 24-86 2-42 24-85 2-42 22-85 0-43 22-85 0-43 22-85-2-44 22-86-2z"/>
+<path fill="#1f8a61" d="M300 140 492 388q-32 20-64 2-32 20-64 2-32 18-64 0-32 18-64 0-32 18-64-2-32 18-64-2z"/>
+<path fill="#2ba274" d="M300 44 430 234q-26 16-52 1-26 16-52 1-26 14-52 0-26 15-52-1-26 15-52-1z"/>
+<path fill="#ffd65c" d="m300 6 12 25 27 4-20 19 5 27-24-13-24 13 5-27-20-19 27-4z"/></g>
+<g fill="none" stroke="#ffe39a" stroke-width="5" stroke-linecap="round" opacity=".75"><path d="M232 168q66 40 140-12M186 322q110 56 232-16M126 470q170 74 354-18"/></g></svg>`

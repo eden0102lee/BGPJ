@@ -14,9 +14,9 @@ const token=storage.get('user')||C.uid()
 let adminKey=''
 try{adminKey=sessionStorage.getItem('tableday-admin')||''}catch{}
 let asFriend=false,live=null,raw,db,mode=invite?'live':storage.get('mode')||'demo',page=0,focus=day(),month=focus.slice(0,7),filter='全部',q='',showSearch=false,more=false,who=0,chat=[],modal='',timer,previous,waiting=false,feeFilter='',uploading=false
-const tabs=['活動總覽','場地時段','收費管理','外送分帳','審核中心','我的帳單'], symbols=['grid','calendar','wallet','food','list','wallet'],personas=C.personas
+const tabs=['活動總覽','場地時段','收費管理','外送分帳','審核中心','我的帳單','許願樹'], symbols=['grid','calendar','wallet','food','list','wallet','tree'],personas=C.personas
 const activeUser=()=>asFriend?'sim-'+who:'local-owner'
-let reviewPane='',lineSdk=null,dmLast='',lineRequested=false
+let reviewPane='',wishPane='all',lineSdk=null,dmLast='',lineRequested=false
 const roleName=()=>C.roles[db.me?.role]||'一般玩家'
 const btn=(act,label,icon='',style='soft',extra='')=>`<button type="button" class="btn ${style}" data-act="${act}" ${extra}>${icon?ic(icon):''}${label}</button>`
 const ib=(act,icon,title,style='')=>`<button type="button" data-act="${act}" class="ib ${style}" title="${h(title)}" aria-label="${h(title)}">${ic(icon)}</button>`
@@ -72,7 +72,7 @@ function show(title,body,key='',className=''){
 function close(){modal='';layer.innerHTML='';layer.dataset.key='';document.body.classList.remove('locked');if(previous?.isConnected)previous.focus({preventScroll:true})}
 function dayHeader(d){const t=new Date(d);return `${t.getUTCFullYear()} 年 ${t.getUTCMonth()+1} 月 ${t.getUTCDate()} 日 <span class="wk">星期${'日一二三四五六'[t.getUTCDay()]}</span>`}
 function navPages(){
-  const pages=db.admin?[0,1,2,3]:[0,1,2,3,5]
+  const pages=db.admin?[0,1,2,3,6]:[0,1,2,3,6,5]
   if(db.caps.requests||db.caps.money)pages.push(4)
   return pages
 }
@@ -81,7 +81,7 @@ function trialSwitch(id='trial'){
 }
 function header(){
   const count=C.queue(db).length
-  return `<header><div class="bar wrap"><button data-act="page:0" class="brand">${logo}<span><b>揪一桌</b><small>${C.venue}</small></span></button><nav aria-label="主要選單">${navPages().map(i=>`<button data-act="page:${i}" class="tab ${page===i?'on':''}" aria-current="${page===i?'page':'false'}">${ic(symbols[i],19)}${i===4&&!db.admin?'開團需求':tabs[i]}${i===4&&count?'<sup>'+count+'</sup>':''}</button>`).join('')}</nav><div class="user">${raw?btn('chat','<span>LINE 私訊</span>','line','linebtn','aria-label="LINE 模擬私訊"'):''}<button data-act="account" class="account" aria-label="我的空間">${avatar('',asFriend?who:1)}<span>${h(db.me?.name||'我的空間')} · ${h(roleName())}</span>${ic('down',16)}</button></div></div></header>
+  return `<header><div class="bar wrap"><button data-act="page:0" class="brand">${logo}<span><b>揪一桌</b><small>${C.venue}</small></span></button><nav aria-label="主要選單" class="${navPages().length>6?'many':''}">${navPages().map(i=>`<button data-act="page:${i}" class="tab ${page===i?'on':''}" aria-current="${page===i?'page':'false'}">${ic(symbols[i],19)}${i===4&&!db.admin?'開團需求':tabs[i]}${i===4&&count?'<sup>'+count+'</sup>':''}</button>`).join('')}</nav><div class="user">${raw?btn('chat','<span>LINE 私訊</span>','line','linebtn','aria-label="LINE 模擬私訊"'):''}<button data-act="account" class="account" aria-label="我的空間">${avatar('',asFriend?who:1)}<span>${h(db.me?.name||'我的空間')} · ${h(roleName())}</span>${ic('down',16)}</button></div></div></header>
   ${!raw&&db.lineTest?'<section class="trialbar"><div class="wrap split"><b>LINE 單人測試 · 獨立測試帳本</b><span>僅回覆指定帳號的私訊</span></div></section>':''}
   ${raw&&mode==='demo'?`<section class="trialbar"><div class="wrap split"><div class="inline"><b>示範模式</b><span>切換 LINE 身分，試跑報名、送審與核銷</span></div>${trialSwitch()}</div></section>`:''}`
 }
@@ -299,6 +299,74 @@ function approveManyForm(batch=''){
  show('批次確認收款',`<form id="approveManyForm"><p class="hint">請先核對實際收到的款項，只勾選已收到的項目。</p>${rows.map(r=>pickRow(r.id,r.amount,h(r.name)+' · '+h(r.title),billLine(r)+' · '+h(r.method)+(r.memo?' · '+h(r.memo):''),!!batch)).join('')}${pickTotal(batch?rows:[])}
  <button class="btn primary wide" ${batch?'':'disabled'}>已確認收款，完成核銷</button></form>`)
 }
+// Rows from the top of the tree down. More votes always hang higher, ties keep the older wish first.
+const boughs=[[1,118],[2,200],[3,286],[4,372],[5,474]]
+function hang(wishes){
+ const shown=wishes.slice(0,15),rows=boughs.map(()=>[])
+ const room=r=>boughs.slice(r).reduce((n,[size],i)=>n+size-rows[r+i].length,0)
+ let row=0
+ shown.forEach((w,i)=>{
+  // Few votes start low, but a crowded tree pushes them up so that everything shown still fits.
+  let r=Math.max(row,4-Math.min(4,w.votes))
+  while(r>row&&room(r)<shown.length-i)r--
+  if(rows[r].length===boughs[r][0])r++
+  rows[row=r].push(w)
+ })
+ return rows.flatMap((list,r)=>list.map((w,k)=>{
+  const side=(k-(list.length-1)/2)*(r%2?-1:1)
+  // Rows sit far enough apart to sway sideways when they are not full.
+  const sway=r&&list.length<boughs[r][0]?(r%2?-44:44):0
+  return {w,x:300+sway+side*88,y:boughs[r][1]+(k-(list.length-1)/2)*5}
+ }))
+}
+const wishById=id=>db.wishes.find(w=>w.id===id)
+const spot=(x,y)=>`left:${(x/6).toFixed(2)}%;top:${(y/6.6).toFixed(2)}%`
+function voteButton(w){
+ return w.mine?`<span class="tag">${w.votes} 人附議</span>`:btn('voteWish:'+w.id,(w.voted?'已附議 ':'附議 ')+w.votes,w.voted?'check':'plus',(w.voted?'primary':'outline')+' small',`aria-pressed="${w.voted}"`)
+}
+function wishRow(w){
+ const gift=w.state==='granted'
+ return `<article class="wishrow"><span class="wishicon">${ornament(w.cat,gift)}</span><div><h3>${h(w.title)}</h3>${w.note?'<p>'+h(w.note)+'</p>':''}
+ <small>${C.categories[w.cat]}${gift?' · '+w.expense.date+' 已實現 · '+h(w.expense.label)+' '+cash(w.expense.amount)+' · '+w.votes+' 人附議':(w.amount?' · 預估 '+cash(w.amount):'')}${w.name?' · '+(w.mine?'我的籤':h(w.name)):''}${w.edited&&!gift?' · '+w.edited+' 修改':''}</small></div>
+ ${gift?'<span class="tag open">已實現</span>':`<div class="wishacts">${voteButton(w)}${w.mine?btn('wish:'+w.id,'修改','edit','link'):''}${w.mine||db.caps.money?btn('removeWish:'+w.id,'移除','','link danger'):''}${db.caps.money?btn('grantWish:'+w.id,'核准支出','check','primary small'):''}</div>`}</article>`
+}
+function wishPage(){
+ const open=db.wishes.filter(w=>w.state==='open'),gifts=db.wishes.filter(w=>w.state==='granted').sort((a,b)=>b.granted.localeCompare(a.granted)),mine=open.filter(w=>w.mine)
+ const hung=hang(open),list=wishPane==='gifts'?gifts:wishPane==='all'?open:open.filter(w=>w.cat===+wishPane)
+ const add=mine.length<C.wishLimit?btn('wish','寫許願籤','plus','primary'):''
+ return head('許願樹','許下小屋的添購願望，附議越多掛得越高。',add)+
+ `<div class="columns wishes"><section class="panel treepanel"><div class="tree">${firTree}
+ ${hung.map(({w,x,y})=>`<button type="button" class="ornament ${w.mine?'mine':''}" data-act="wishDetail:${w.id}" style="${spot(x,y)}" title="${h(w.title)}" aria-label="${C.categories[w.cat]}願望，${h(w.title)}，${w.votes} 人附議">${ornament(w.cat)}<b>${w.votes}</b></button>`).join('')}
+ ${gifts.slice(0,6).map((w,i)=>`<button type="button" class="gift" data-act="wishDetail:${w.id}" style="${spot([210,390,120,480,40,560][i],572+(i%3)*12)}" title="${h(w.title)}" aria-label="已實現的願望，${h(w.title)}">${ornament(w.cat,true)}</button>`).join('')}
+ ${open.length?'':'<p class="treeempty">樹上還沒有飾品，寫下第一張許願籤吧。</p>'}</div>
+ <div class="treelegend">${C.categories.map((c,i)=>`<span>${ornament(i)}${c}</span>`).join('')}<span>${ornament(0,true)}已實現</span></div>${open.length>hung.length?`<p class="hint">樹上顯示前 ${hung.length} 個，另有 ${open.length-hung.length} 個在下方清單。</p>`:''}</section>
+ <aside><section class="panel"><div class="split"><h3>我的許願籤</h3><b>${mine.length} / ${C.wishLimit}</b></div>${mine.map(w=>btn('wish:'+w.id,h(w.title)+' · '+w.votes+' 人附議','edit','soft wide')).join('')||'<p>還沒有許願。</p>'}${add?'':'<p class="hint">已達上限。可修改或移除原有的籤，願望實現後也會空出名額。</p>'}</section>
+ <div class="tip">${ic('info')}<p>大師玩家核准支出後，飾品會變成樹下的禮物，並記入當月支出明細。</p></div></aside></div>
+ <div class="section-title"><h2>願望清單</h2></div><div class="reviewtabs">${[['all','全部',open.length],...C.categories.map((c,i)=>[String(i),c,open.filter(w=>w.cat===i).length]),['gifts','已實現',gifts.length]].map(([id,label,n])=>btn('wishPane:'+id,label+' <small>'+n+'</small>','',wishPane===id?'active':'')).join('')}</div>
+ <section class="panel wishlist">${list.map(wishRow).join('')||empty(wishPane==='gifts'?'還沒有實現的願望。':'這裡還沒有願望。','tree')}</section>`
+}
+function wishDetail(id){
+ const w=wishById(id)
+ if(!w)throw Error('這張許願籤已移除。')
+ show(w.state==='granted'?'已實現的願望':'許願籤',wishRow(w),'wish:'+id)
+}
+function wishForm(id=''){
+ const w=id?wishById(id):{cat:1,title:'',note:'',amount:0}
+ if(!w||id&&(!w.mine||w.state!=='open'))throw Error('只能修改自己尚未實現的許願籤。')
+ show(id?'修改許願籤':'寫許願籤',`<form id="wishForm">${input('id',id,'hidden')}<fieldset class="wishcats"><legend>這個願望用在哪裡？</legend>${C.categories.map((c,i)=>`<label><input type="radio" name="cat" value="${i}" ${w.cat===i?'checked':''} required>${ornament(i)}<span>${c}</span></label>`).join('')}</fieldset>
+ <div class="formgrid">${field('願望',input('title',w.title,'text','required autofocus maxlength="40" placeholder="例如：添購雙人桌遊"'),'fullrow')}
+ ${field('說明（選填）','<textarea name="note" rows="3" maxlength="150" placeholder="想要的原因、款式或連結">'+h(w.note)+'</textarea>','fullrow')}
+ ${field('預估金額（元，選填）',input('amount',w.amount?w.amount/100:'','number','min="0" step="1" placeholder="不確定可留空"'),'fullrow')}
+ <p class="hint fullrow">內容會公開給所有會員，姓名只有你和大師玩家看得到。</p><button class="btn primary fullrow">${id?'儲存修改':'掛上許願樹'}</button></div></form>`)
+}
+function grantForm(id){
+ const w=wishById(id),month=day().slice(0,7),c=db.reports[month].cats[w?.cat]
+ if(!w||w.state!=='open')throw Error('這張許願籤已實現或移除。')
+ show('核准支出',`<form id="grantForm" class="formgrid">${input('id',id,'hidden')}<div class="fullrow note"><b>${h(w.title)}</b><p>${c.label} · ${w.votes} 人附議${w.amount?' · 預估 '+cash(w.amount):''}</p><p>${month} 預算 ${cash(c.plan)}，已支出 ${cash(c.spent)}，${c.plan<c.spent?'<b class="danger">已超支 '+cash(c.spent-c.plan)+'</b>':'剩餘 '+cash(c.plan-c.spent)}</p></div>
+ ${field('支出日期',input('date',day(),'date','required'))}${field('實付金額（元）',input('amount',w.amount?w.amount/100:'','number','required min="0.01" step="0.01"'))}
+ ${field('費用細項',input('label',w.title,'text','required maxlength="80"'),'fullrow')}
+ <p class="hint fullrow">核准後會新增一筆公開支出，飾品變成樹下的禮物。刪除該筆支出即可復原。</p><button class="btn primary fullrow">核准並記入支出</button></form>`)
+}
 function claimForm(id){
  const r=db.bills.find(r=>r.ref===id&&!r.paid&&!r.waiting)
  if(!r)throw Error('這筆款項無法申請核銷。')
@@ -374,7 +442,7 @@ function render(){
    return
  }
  if(!navPages().includes(page))page=0
- root.innerHTML=header()+`<main class="wrap">${[home,schedule,payments,delivery,reviewPage,myPage][page]()}</main><footer>揪一桌<span>·</span>${mode==='demo'?'示範模式，資料保存在此瀏覽器':OFFLINE?'單機模式，資料保存在此瀏覽器':'連線模式'}<span>·</span>台北時間</footer>`
+ root.innerHTML=header()+`<main class="wrap">${[home,schedule,payments,delivery,reviewPage,myPage,wishPage][page]()}</main><footer>揪一桌<span>·</span>${mode==='demo'?'示範模式，資料保存在此瀏覽器':OFFLINE?'單機模式，資料保存在此瀏覽器':'連線模式'}<span>·</span>台北時間</footer>`
 }
 function goto(p,d=day()){
  page=p;focus=d;month=d.slice(0,7);filter='全部';showSearch=false;more=false;q='';close();render();scrollTo(0,0)
@@ -645,9 +713,15 @@ async function action(act,el){
   storage.put('demo',C.demo());for(const id of ['local-owner','sim-0','sim-1','sim-2','sim-3'])storage.put('dm-demo-'+id,[])
   reviewPane='';dmLast='';restore();goto(0)
  }break
- case 'backup':download('揪一桌_'+day()+'.json',JSON.stringify(raw||{events:db.events,orders:db.orders,next:db.next,claims:db.claims,proposals:db.proposals,reports:db.reports,members:db.members},null,2),'application/json');break
+ case 'backup':download('揪一桌_'+day()+'.json',JSON.stringify(raw||{events:db.events,orders:db.orders,next:db.next,claims:db.claims,proposals:db.proposals,reports:db.reports,members:db.members,wishes:db.wishes},null,2),'application/json');break
  case 'claim':claimForm(id);break
  case 'claimMany':claimManyForm(id);break
+ case 'wish':wishForm(id);break
+ case 'wishDetail':wishDetail(id);break
+ case 'wishPane':wishPane=id;render();break
+ case 'grantWish':grantForm(id);break
+ case 'voteWish':{const w=wishById(id);await update({type:'voteWish',id,on:!w?.voted});if(modal==='wish:'+id)wishDetail(id);break}
+ case 'removeWish':if(confirm('確定移除「'+(wishById(id)?.title||'')+'」？附議紀錄會一併刪除。')){await update({type:'removeWish',id});close();notice('已移除許願籤。')}break
  case 'approveMany':approveManyForm(id);break
  case 'remind':{
   const list=db.dues.filter(d=>id==='all'||d.id===id)
@@ -720,7 +794,8 @@ async function action(act,el){
 }
 async function submit(form,submitter){
  const data=new FormData(form),v=Object.fromEntries(data),code=form.dataset.code
- switch(form.id){
+ // form.id would return the hidden field named "id" where a form has one.
+ switch(form.getAttribute('id')){
  case 'matchDiners':{
   const assignments=[...form.querySelectorAll('select')].filter(el=>el.value).map(el=>({name:el.dataset.name,amount:+el.dataset.amount,member:el.value}))
   if(assignments.length)await update({type:'linkDiners',orderId:form.dataset.order,assignments,remember:!!v.remember})
@@ -739,6 +814,8 @@ async function submit(form,submitter){
    detail(code);notice(type==='waitlist'?'已加入候補。':type==='join'?'已完成報名。':'已更新報名資料。');break
  }
  case 'claimForm':await update({type:'claim',ref:v.ref,amount:+v.amount,method:v.method,memo:v.memo});goto(5);notice('已送出，等候核銷。');break
+ case 'wishForm':await update({type:'saveWish',id:v.id,cat:+v.cat,title:v.title,note:v.note,amount:Math.round(+v.amount*100)});close();notice(v.id?'許願籤已更新。':'已掛上許願樹。');break
+ case 'grantForm':await update({type:'grantWish',id:v.id,date:v.date,label:v.label,amount:Math.round(+v.amount*100)});close();notice('願望實現！已記入支出。');break
  case 'claimManyForm':{
   const n=await update({type:'claimMany',items:picked(form).map(el=>({ref:el.value,amount:+el.dataset.amount})),method:v.method,memo:v.memo})
   goto(5);notice('已送出 '+n+' 筆，等候核銷。');break
