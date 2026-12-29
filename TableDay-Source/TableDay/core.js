@@ -219,7 +219,8 @@ function tableDay(){
     if(!admin&&status(e)!=='報名中')fail('這場活動'+status(e)+'，目前無法報名。')
     if(e.cancelled)fail('活動已取消。')
     name=clean(name,64)
-    if(user&&(e.people.some(p=>p.user===user)||e.waitlist?.some(p=>p.user===user)))fail('你已經報名這一場了。')
+    if(user&&e.people.some(p=>p.user===user))fail('你已經報名這一場了。')
+    if(user&&e.waitlist?.some(p=>p.user===user))fail('這位玩家已加入候補，請等候核准或先取消候補。')
     if(!user.startsWith('line:')&&e.people.some(p=>norm(p.name)===norm(name)))fail('名單中已有同名朋友，請確認報名或更換暱稱。')
     const extra=num(data.extra??0,0,99)
     if(seats(e)+1+extra>e.cap)fail('只剩 '+(e.cap-seats(e))+' 個名額，請減少同行人數。')
@@ -237,8 +238,17 @@ function tableDay(){
     const e={title:clean(data.title,40),place:venue,date:data.date,start:data.start,end:data.end,art:num(data.art,0,3),cap:num(data.cap,1,100),fee:num(data.fee,0,10000000),note:clean(data.note||'',220,true),closed:!!old&&!!data.closed}
     if(old)e.code=old.code
     if(old&&seats(old)>e.cap)fail('人數上限不能低於已報名人數。')
+    // A waiting party must still fit as a whole in the event, even after an organizer changes it.
+    // Do not silently resize, remove or promote anyone on the waiting list.
+    if(old&&e.cap<old.cap){
+      const tooLarge=old.waitlist?.find(p=>party(p)>e.cap)
+      if(tooLarge)fail('候補名單中有 '+party(tooLarge)+' 人的一組，請先確認或移除該候補，再調低人數上限。')
+    }
     if(old&&old.fee!==e.fee&&old.people.some(p=>p.paid||pending(s,p.id)))fail('已有收款或核銷申請，請先核對。')
     if(old)for(const p of old.people)if(p.arrival||p.departure)attendance(p,e)
+    if(old&&(e.start!==old.start||e.end!==old.end))for(const p of old.waitlist||[]){
+      if(p.arrival||p.departure)try{attendance(p,e)}catch{fail('候補「'+p.name+'」的到離時間與新時段不符，請先確認候補資料再修改活動。')}
+    }
     const other=conflict(s,e)
     if(other)fail(venue+'與 #'+other.code+' 的時段重疊，請重新選擇時間。')
     return e
@@ -485,16 +495,34 @@ function tableDay(){
     const months=byMonth({expenses:[],events})
     for(const month of months.keys())s.closed[month].push(...actuals(months,month,{}).income)
   }
+  // Receipt text extraction can remove invisible layout controls. Match those harmless
+  // formatting variants, not similar spellings, and never pick between conflicting aliases.
+  const dinerKey=name=>typeof name==='string'?R.normalizeText(name).replace(/\s/g,'').toLowerCase():''
+  function dinerMatches(list,name){
+    const key=dinerKey(name)
+    return key?(list||[]).filter(x=>dinerKey(x.name)===key):[]
+  }
+  const dinerAliasAmbiguous=(list,name)=>new Set(dinerMatches(list,name).map(x=>x.member)).size>1
   function dinerAlias(list,name){
-    return list?.find(x=>norm(x.name)===norm(name))
+    const matches=dinerMatches(list,name)
+    return new Set(matches.map(x=>x.member)).size===1?matches[0]:undefined
   }
   function saveAlias(s,user,name,member){
-    const existing=s.dinerAliases.find(x=>x.user===user&&norm(x.name)===norm(name))
-    if(existing)Object.assign(existing,{name,member})
+    if(!dinerKey(name))fail('姓名缺少可辨識文字，請更正姓名或取消記住配對。')
+    const matches=dinerMatches(s.dinerAliases.filter(x=>x.user===user),name)
+    // An explicit correction updates an existing exact alias; if the formatting
+    // variants already disagree, leave the other aliases for manual review.
+    const exact=matches.filter(x=>norm(x.name)===norm(name))
+    const consistent=dinerAlias(matches,name)
+    if(consistent){
+      // Redundant aliases that already agreed are one remembered mapping.
+      for(const alias of matches)alias.member=member
+      consistent.name=name
+    }else if(exact.length===1)Object.assign(exact[0],{name,member})
     else s.dinerAliases.push({id:uid(),user,name,member})
   }
   function suggestedMembers(name,contacts){
-    return contacts.filter(m=>norm(m.name)===norm(name))
+    return dinerMatches(contacts,name)
   }
   function memberOrder(s,me,a){
     if(a.type==='receipt'||a.type==='manual'){
@@ -686,7 +714,8 @@ function tableDay(){
         if(a.remember===true){
           const choices=new Map()
           for(const {name,member} of links){
-            const key=norm(name)
+            const key=dinerKey(name)
+            if(!key)fail('姓名缺少可辨識文字，請更正姓名或取消記住配對。')
             if(choices.has(key)&&choices.get(key)!==member)fail('相同姓名對應到不同會員，請取消記住配對後再確認。')
             choices.set(key,member)
           }
@@ -705,6 +734,7 @@ function tableDay(){
         }else{
           if(o.paid.includes(a.name))fail('已收款，無法變更連結。')
           if(a.member&&!byId(s,a.member))fail('找不到這位會員。')
+          if(a.member&&a.remember===true&&!dinerKey(a.name))fail('姓名缺少可辨識文字，請更正姓名或取消記住配對。')
           o.links=o.links.filter(l=>l.name!==a.name)
           if(a.member&&a.remember===true)saveAlias(s,linkActor,a.name,a.member)
           if(a.member)o.links.push({name:a.name,member:a.member,id:uid()})
@@ -844,6 +874,11 @@ function tableDay(){
     if(cmd==='選擇人數'){
       const item=eventBy(s,n)
       if(item.people.some(p=>p.user===user))return '你已經報名這一場了。輸入「同行 '+n+' +0」改為僅本人，或用 +1、+2 等指定同行人數。'
+      const waiting=item.waitlist.findIndex(p=>p.user===user)
+      if(waiting>=0){
+        if(status(item)==='已結束')return '這場活動已結束，未遞補。'
+        return '你目前候補第 '+(waiting+1)+' 組，共 '+party(item.waitlist[waiting])+' 人。請等候核准，或輸入「取消候補 '+n+'」。'
+      }
       if(status(item)!=='報名中')return info(item)+(status(item)==='已額滿'?'\n活動已額滿，可輸入「候補 '+n+' +0」加入候補。':'\n這一場已無法報名，請選擇其他活動。')
       const left=item.cap-seats(item)
       return info(item)+'\n'+(left===1?'僅剩 1 個名額，可報名本人。':'請選擇同行人數，最多再帶 '+(left-1)+' 人。也可輸入「參加 '+n+' +'+Math.min(2,left-1)+'」。')
@@ -890,8 +925,11 @@ function tableDay(){
     const joined=text.match(/^(?:參加|報名) #?(\d+)/)
     const myEvent=joined&&v.events.find(e=>e.code===joined[1]&&e.people.some(p=>p.mine))
     const choice=text.match(/^選擇人數 (\d+)$/)
-    const target=choice&&v.events.find(e=>e.code===choice[1]&&status(e)==='報名中'&&!e.people.some(p=>p.mine))
-    if(target){
+    const chosen=choice&&v.events.find(e=>e.code===choice[1]&&!e.cancelled)
+    const target=chosen&&status(chosen)==='報名中'&&!chosen.waitPosition&&!chosen.people.some(p=>p.mine)&&chosen
+    if(chosen?.waitPosition&&status(chosen)!=='已結束'){
+      out.push(['取消候補 #'+chosen.code,'取消候補 '+chosen.code])
+    }else if(target){
       for(let n=0;n<Math.min(6,target.cap-seats(target));n++)out.push([(n===0?'本人':'同行 +'+n)+' '+cash(target.fee*(n+1)),'參加 '+target.code+' +'+n])
     }else if(myEvent){
       const mine=myEvent.people.find(p=>p.mine)
@@ -905,13 +943,16 @@ function tableDay(){
     }else if(/帳單|費用|多少|賬單|帳款|應付金額/.test(text)){
       for(const b of v.bills.filter(b=>!b.paid&&!b.waiting).slice(0,7))out.push(['申請 '+(b.code?'#'+b.code:'餐費 '+ref(b.ref).slice(0,4))+' '+cash(b.amount),'付款 '+ref(b.ref)])
     }else if(!admin){
-      const list=sorted(v.events).filter(e=>status(e)==='報名中'&&!e.people.some(p=>p.mine))
-      for(const e of list.slice(0,5))out.push(['參加 #'+e.code,'選擇人數 '+e.code])
+      const events=sorted(v.events)
+      const waits=events.filter(e=>e.waitPosition&&!e.cancelled&&status(e)!=='已結束')
+      for(const e of waits.slice(0,3))out.push(['取消候補 #'+e.code,'取消候補 '+e.code])
+      const list=events.filter(e=>status(e)==='報名中'&&!e.waitPosition&&!e.people.some(p=>p.mine))
+      for(const e of list.slice(0,5-out.length))out.push(['參加 #'+e.code,'選擇人數 '+e.code])
     }
     out.push(['活動','活動'],['我的帳單','帳單'],['小屋收支','收支'],['我的活動','我的活動'],['明日時段','時段 明天'],['我的申請','我的申請'])
     if(v.caps.requests||v.caps.money)out.push(['待審核','待審'])
     if(!admin)out.push(['申請開團','開團 教學'])
     return out.slice(0,13)
   }
-  return {wishLimit,payMethods,dinerAlias,suggestedMembers,defaultFee,canManage,seats,party,categories,monthReport,R,uid,fresh,demo,names,day,plus,clock,validDate,dateText,status,cash,apply,view,join,sorted,bot,addOrder,shares,bill,info,upgrade,roles,venue,actor,byId,register,rebind,dues,bills,paymentRecords,archivable,closeMonths,rights,queue,personas,seedProfiles,quick,conflict,overnight,ends,during,span,ref,timeOK,stateName,lineEndpoint}
+  return {wishLimit,payMethods,dinerAlias,dinerAliasAmbiguous,suggestedMembers,defaultFee,canManage,seats,party,categories,monthReport,R,uid,fresh,demo,names,day,plus,clock,validDate,dateText,status,cash,apply,view,join,sorted,bot,addOrder,shares,bill,info,upgrade,roles,venue,actor,byId,register,rebind,dues,bills,paymentRecords,archivable,closeMonths,rights,queue,personas,seedProfiles,quick,conflict,overnight,ends,during,span,ref,timeOK,stateName,lineEndpoint}
 }
