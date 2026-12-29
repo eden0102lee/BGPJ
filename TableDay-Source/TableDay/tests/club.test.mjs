@@ -141,6 +141,48 @@ test('signed LINE private messages, silent groups, profile lookup and postback i
  await receive(env,{...evt,source:pm.source,webhookEventId:'new',message:{type:'text',text:'帳單'}})
  assert.match(sent[1],/入場費/)
 })
+// A text-only synthetic PDF with an explicit Unicode map, no real receipt, font file or network dependency.
+function syntheticReceiptPDF(raw){
+ const unique=[...new Set([' ',...[...raw].filter(c=>c!=='\n'&&c!==' ')])]
+ const byte=n=>n.toString(16).padStart(2,'0')
+ const codes=new Map(unique.map((c,i)=>[c,byte(i+32)]))
+ assert.ok(unique.length<224)
+ const cmap=['/CIDInit /ProcSet findresource begin','12 dict begin','begincmap','/CIDSystemInfo << /Registry (Test) /Ordering (Unicode) /Supplement 0 >> def','/CMapName /ReceiptText def','/CMapType 2 def','1 begincodespacerange','<00> <FF>','endcodespacerange',
+  ...Array.from({length:Math.ceil(unique.length/100)},(_,i)=>{
+    const group=unique.slice(i*100,(i+1)*100)
+    return [group.length+' beginbfchar',...group.map(c=>'<'+codes.get(c)+'> <'+c.charCodeAt(0).toString(16).padStart(4,'0')+'>'),'endbfchar'].join('\n')
+  }), 'endcmap','CMapName currentdict /CMap defineresource pop','end','end'].join('\n')
+ const page=raw.split('\n').map((line,i)=>'BT /F1 10 Tf 50 '+(760-i*18)+' Td <'+[...line].map(c=>codes.get(c)).join('')+'> Tj ET').join('\n')
+ const stream=value=>'<< /Length '+value.length+' >>\nstream\n'+value+'\nendstream'
+ const objects=['<< /Type /Catalog /Pages 2 0 R >>','<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+  '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 6 0 R >>',
+  '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding /ToUnicode 5 0 R >>',stream(cmap),stream(page)]
+ let pdf='%PDF-1.4\n',offsets=[]
+ for(let i=0;i<objects.length;i++){offsets.push(pdf.length);pdf+=(i+1)+' 0 obj\n'+objects[i]+'\nendobj\n'}
+ const xref=pdf.length
+ pdf+='xref\n0 '+(objects.length+1)+'\n0000000000 65535 f \n'+offsets.map(o=>String(o).padStart(10,'0')+' 00000 n ').join('\n')+'\ntrailer\n<< /Size '+(objects.length+1)+' /Root 1 0 R >>\nstartxref\n'+xref+'\n%%EOF\n'
+ return new TextEncoder().encode(pdf)
+}
+test('legacy Node/LIFF private LINE help retains direct PDF import and can parse a synthetic receipt attachment',async()=>{
+ const {env,sent}=lineEnv(),original=env.lineFetch,pdf=syntheticReceiptPDF(text),downloads=[]
+ Object.assign(env,{NODE_SERVICE:true,LIFF_ID:'mock',LINE_LOGIN_CHANNEL_ID:'777',lineFetch:async(u,o)=>{
+   if(u.endsWith('/content')){downloads.push(u);return new Response(pdf)}
+   return original(u,o)
+ }})
+ const evt={type:'message',source:{type:'user',userId:'owner'},replyToken:'reply'}
+ const talk=message=>receive(env,{...evt,message,webhookEventId:message.id})
+ assert.equal((await talk({type:'text',text:'說明',id:'help'})).status,200)
+ assert.match(sent.at(-1),/傳送 Uber Eats PDF 建立分帳/)
+ assert.doesNotMatch(sent.at(-1),/不支援直接匯入|page=3/)
+ assert.equal((await talk({type:'file',id:'bad',fileName:'receipt.png',fileSize:pdf.length})).status,200)
+ assert.match(sent.at(-1),/請上傳 5 MB/)
+ assert.equal(downloads.length,0)
+ assert.equal((await talk({type:'file',id:'receipt',fileName:'receipt.pdf',fileSize:pdf.length})).status,200)
+ assert.deepEqual(downloads,['https://api-data.line.me/v2/bot/message/receipt/content'])
+ assert.match(sent.at(-1),/已整理/);assert.match(sent.at(-1),/382/)
+ const info=(await call(env,{type:'load'},c.uid(),'',true)).data
+ assert.equal(info.orders.length,1);assert.equal(info.orders[0].total,102400)
+})
 if(process.env.TEST_RECEIPT)test('binary PDF in private LINE message, PDF API, privacy and deduplication',async()=>{
  const {env,sent}=lineEnv()
  const evt={type:'message',source:{type:'user',userId:'owner'},message:{type:'file',id:'m2',fileName:'receipt.pdf',fileSize:32100},webhookEventId:'abc2',replyToken:'reply'}

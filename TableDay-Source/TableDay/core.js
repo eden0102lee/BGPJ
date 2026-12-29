@@ -717,7 +717,7 @@ function tableDay(){
     return [...(v.caps.requests?v.proposals:[]),...(v.caps.money?v.claims:[])].filter(r=>r.state==='pending'&&r.author!==v.me?.id)
   }
   const stateName={pending:'待審核',approved:'已核准',rejected:'已退回',withdrawn:'已撤回'}
-  function bot(s,msg,user,name='',admin=false){
+  function bot(s,msg,user,name='',admin=false,receiptHelp='傳送 Uber Eats PDF 建立分帳'){
     upgrade(s)
     if(!admin&&name&&!actor(s,user))register(s,user,name,user.startsWith('line:')?'line':'sim')
     const v=view(s,user,admin), me=v.me
@@ -824,7 +824,7 @@ function tableDay(){
       dispatch({type:'review',kind:item.event?'proposal':'claim',id:item.id,decision:cmd==='核准'?'approved':'rejected',reason:tail})
       return '申請 #'+n+' 已'+cmd+'。'
     }
-    return '嗨，'+(me?.name||'朋友')+'！我是信義桌遊小屋助手。\n「活動」看近期活動、按參加\n「我的活動」看報名和到離時間\n「時段 明天」看場地\n「取消 編號」取消報名\n「候補 編號 +2」加入候補\n「取消候補 編號」取消候補\n「帳單」查詢費用、申請核銷\n「收支」查看小屋預算及支出\n傳送 Uber Eats PDF 建立分帳\n「開團 教學」看活動申請範例\n「我的申請」看審核結果'+(v.caps.money||v.caps.requests?'\n「待審」查看可處理項目':'')+'\n輸入「分帳」查當日外送。'
+    return '嗨，'+(me?.name||'朋友')+'！我是信義桌遊小屋助手。\n「活動」看近期活動、按參加\n「我的活動」看報名和到離時間\n「時段 明天」看場地\n「取消 編號」取消報名\n「候補 編號 +2」加入候補\n「取消候補 編號」取消候補\n「帳單」查詢費用、申請核銷\n「收支」查看小屋預算及支出\n'+receiptHelp+'\n「開團 教學」看活動申請範例\n「我的申請」看審核結果'+(v.caps.money||v.caps.requests?'\n「待審」查看可處理項目':'')+'\n輸入「分帳」查當日外送。'
   }
   function quick(s,user,admin,text=''){
     const v=view(s,user,admin),out=[]
