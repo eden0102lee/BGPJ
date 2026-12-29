@@ -1,6 +1,10 @@
+* text=auto eol=lf
 # Windows 批次檔需要 CRLF，shell 腳本需要 LF
 *.cmd text eol=crlf
 *.sh text eol=lf
 
 # 第三方檔案保持原始位元組
 TableDay-Source/TableDay/vendor/** -text
+
+docs/index.html -text -diff
+TableDay-Source/TableDay/TableDay.html -text -diff

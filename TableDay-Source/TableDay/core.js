@@ -35,6 +35,7 @@ function tableDay(){
   const fresh=()=>({events:[],orders:[],next:101,invite:uid(),seen:[],history:[],members:[],proposals:[],claims:[]})
   function upgrade(s){
     for(const field of ['members','claims','proposals','history','seen','expenses'])s[field]??=[]
+    s.dinerAliases??=[]
     s.ratios??={}
     // Existing narrowly scoped staff are not silently granted wider publishing rights.
     for(const m of s.members){
@@ -238,6 +239,17 @@ function tableDay(){
     const cats=categories.map((label,i)=>({label,ratio:ratios[i],plan:amounts[i]*unit,spent:expenses.filter(x=>x.cat===i).reduce((a,x)=>a+x.amount,0)}))
     return {month,...current,previousMonth,previousNet:previous.net,previousSpent:previous.spent,budget,cats,ratios}
   }
+  function dinerAlias(list,name){
+    return list?.find(x=>norm(x.name)===norm(name))
+  }
+  function saveAlias(s,user,name,member){
+    const existing=s.dinerAliases.find(x=>x.user===user&&norm(x.name)===norm(name))
+    if(existing)Object.assign(existing,{name,member})
+    else s.dinerAliases.push({id:uid(),user,name,member})
+  }
+  function suggestedMembers(name,contacts){
+    return contacts.filter(m=>norm(m.name)===norm(name))
+  }
   function memberOrder(s,me,a){
     if(a.type==='receipt'||a.type==='manual'){
       const raw=a.type==='manual'?a.order:R.parse(a.text)
@@ -246,13 +258,18 @@ function tableDay(){
       return o.id
     }
     const o=s.orders.find(o=>o.id===a.orderId)
-    if(!o||o.creator!==me.id||!['linkFood','rename','method','deleteOrder'].includes(a.type))fail('這項操作需要屋主權限。')
+    if(!o||o.creator!==me.id||!['linkDiners','linkFood','rename','method','deleteOrder'].includes(a.type))fail('這項操作需要屋主權限。')
     // Only the creator can maintain their own order. No payment or role changes here.
-    return apply(s,{type:a.type,orderId:o.id,member:a.member,name:a.name,method:a.method,i:a.i},'host',true)
+    return apply(s,{type:a.type,orderId:o.id,remember:a.remember,assignments:a.assignments,member:a.member,name:a.name,method:a.method,i:a.i},'host',true,me.id)
   }
-  function apply(s,a,user='host',admin=true){
+  function apply(s,a,user='host',admin=true,linkActor=owner.id){
     upgrade(s)
     let me=admin?owner:actor(s,user)
+    if(a.type==='forgetDiner'){
+      if(!me)fail('請先登入。')
+      s.dinerAliases=s.dinerAliases.filter(x=>x.user!==me.id||x.id!==a.id)
+      return '已移除姓名配對。'
+    }
     if(a.type==='profile'&&!admin){
       if(me&&me.kind!=='web')fail('LINE 顯示名稱會自動更新。')
       return register(s,user,a.name).id
@@ -401,7 +418,28 @@ function tableDay(){
     if(a.type==='receipt'||a.type==='manual')return memberOrder(s,owner,a)
     if(a.orderId){
       const o=s.orders.find(o=>o.id===a.orderId)||fail('找不到這筆訂單。')
-      if(a.type==='foodPaid'||a.type==='linkFood'){
+      if(a.type==='linkDiners'){
+        const rows=shares(o), used=new Set()
+        if(!Array.isArray(a.assignments)||!a.assignments.length||a.assignments.length>rows.length)fail('請確認點餐人。')
+        const links=a.assignments.map(({name,member,amount})=>{
+          const row=rows.find(r=>r.name===name)
+          if(!row||row.amount!==amount||row.paid||used.has(name)||o.links?.some(l=>l.name===name))
+            fail('分帳已變更，請重新開啟會員對應表。')
+          if(!byId(s,member))fail('找不到這位會員。')
+          used.add(name)
+          return {name,member,id:uid()}
+        })
+        if(a.remember===true){
+          const choices=new Map()
+          for(const {name,member} of links){
+            const key=norm(name)
+            if(choices.has(key)&&choices.get(key)!==member)fail('相同姓名對應到不同會員，請取消記住配對後再確認。')
+            choices.set(key,member)
+          }
+          for(const {name,member} of links)saveAlias(s,linkActor,name,member)
+        }
+        o.links=[...(o.links||[]),...links]
+      }else if(a.type==='foodPaid'||a.type==='linkFood'){
         if(!shares(o).some(r=>r.name===a.name))fail('找不到點餐人。')
         o.links??=[]
         const l=o.links.find(l=>l.name===a.name)
@@ -412,6 +450,7 @@ function tableDay(){
           if(o.paid.includes(a.name))fail('已收款，無法變更連結。')
           if(a.member&&!byId(s,a.member))fail('找不到這位會員。')
           o.links=o.links.filter(l=>l.name!==a.name)
+          if(a.member&&a.remember===true)saveAlias(s,linkActor,a.name,a.member)
           if(a.member)o.links.push({name:a.name,member:a.member,id:uid()})
         }
       }else{
@@ -459,7 +498,9 @@ function tableDay(){
     }
     const reports=Object.fromEntries([...months].map(m=>[m,monthReport(s,m)]))
     const orders=s.orders.filter(o=>admin||!!me&&o.creator===me.id).map(o=>({...o,locked:lockedOrder(s,o),waiting:s.claims.filter(c=>c.order===o.id&&c.state==='pending').map(c=>c.ref)}))
-    return {events,admin,me:me?tag(me):null,caps,orders,reports,contacts:admin||caps.publish||orders.length?s.members.map(m=>({id:m.id,name:m.name})):[],invite:admin?s.invite:'',next:admin?s.next:null,
+    const dinerAliases=s.dinerAliases.filter(x=>me&&x.user===me.id&&byId(s,x.member))
+      .map(({id,name,member})=>({id,name,member,display:byId(s,member).name}))
+    return {events,admin,dinerAliases,me:me?tag(me):null,caps,orders,reports,contacts:admin||caps.publish||orders.length?s.members.map(m=>({id:m.id,name:m.name})):[],invite:admin?s.invite:'',next:admin?s.next:null,
       members:admin?s.members.map(tag):[],history:admin?s.history.slice(0,100):[],bills:bills(s,me),
       paymentRecords:caps.paymentRead?paymentRecords(s):[],claims:s.claims.filter(c=>caps.money||c.author===me?.id),
       proposals:s.proposals.filter(p=>caps.requests||p.author===me?.id)}
@@ -610,5 +651,5 @@ function tableDay(){
     if(!admin)out.push(['申請開團','開團 教學'])
     return out.slice(0,13)
   }
-  return {defaultFee,canManage,seats,party,categories,monthReport,R,uid,fresh,demo,names,day,plus,clock,validDate,dateText,status,cash,apply,view,join,sorted,bot,addOrder,shares,bill,info,upgrade,roles,venue,actor,register,rights,queue,personas,seedProfiles,quick,conflict,ref,timeOK,stateName,lineEndpoint}
+  return {dinerAlias,suggestedMembers,defaultFee,canManage,seats,party,categories,monthReport,R,uid,fresh,demo,names,day,plus,clock,validDate,dateText,status,cash,apply,view,join,sorted,bot,addOrder,shares,bill,info,upgrade,roles,venue,actor,register,rights,queue,personas,seedProfiles,quick,conflict,ref,timeOK,stateName,lineEndpoint}
 }

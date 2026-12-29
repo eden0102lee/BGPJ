@@ -27,9 +27,10 @@ const empty=(t,icon='calendar',cta='')=>`<div class="empty">${ic(icon,32)}<span>
 function notice(text){toast.textContent=text;toast.classList.add('show');clearTimeout(timer);timer=setTimeout(()=>toast.classList.remove('show'),3500)}
 function problem(e){let el=$('#issue');if(el){el.textContent=e.message||e;el.hidden=false;el.scrollIntoView({block:'nearest'})}else notice(e.message||e)}
 async function request(a,pdf=false){
-  const idToken=invite&&lineSdk?.getIDToken()
-  if(invite&&lineRequested&&!idToken)throw Error('請登入 LINE 後再試。')
-  const res=await fetch(pdf?'/api/pdf':'/api/club',{method:'POST',headers:{'Content-Type':pdf?'application/pdf':'application/json','X-Table-User':token,'X-Invite':invite,'X-Admin':invite?'':adminKey,...(idToken?{'X-Line-ID-Token':idToken}:{})},body:pdf?a:JSON.stringify(a)})
+  const idToken=lineRequested&&lineSdk?.getIDToken()
+  if(a.type==='bindLine'&&idToken!==previewToken)throw Error('LINE 帳號已變更，請重新登入。')
+  if(lineRequested&&!idToken)throw Error('請登入 LINE 後再試。')
+  const res=await fetch(pdf?'/api/pdf':'/api/club',{method:'POST',headers:{'Content-Type':pdf?'application/pdf':'application/json','X-Table-User':token,'X-Invite':invite,'X-Admin':invite||lineRequested?'':adminKey,...(idToken?{'X-Line-ID-Token':idToken}:{})},body:pdf?a:JSON.stringify(a)})
   const r=await res.json()
   if(!res.ok)throw Error(r.error||'請確認存取權限。')
   return r
@@ -187,6 +188,7 @@ function orderPanel(o){
  const shares=C.shares(o)
  const claimFor=r=>o.waiting?.includes(o.links?.find(l=>l.name===r.name)?.id||o.id)
  return `<section class="panel order"><div class="split"><div><h3>${h(o.shop)}</h3><p>${o.clock||'當日'} · ${o.source==='manual'?'手動新增':o.source==='line'?'LINE 匯入':'Uber Eats'} · ${shares.length} 人 · ${h(o.creatorName||"屋主")} 建立</p></div><strong>${cash(o.total)}</strong></div>
+ ${unlinkedDiners(o).length?btn("matchDiners:"+o.id,"對應未連結會員","users","outline small"):""}
  <div class="feeline"><span>餐點小計 ${cash(o.subtotal)}</span>${o.fees.map(f=>`<span>${h(f.label)} ${cash(f.amount)}</span>`).join('')}</div>
  <div class="split divider"><b>分攤方式</b><select aria-label="分攤方式" data-method="${o.id}" ${o.locked?'disabled':''}>${opts(['按人均分','按餐費比例'],o.method==='ratio'?'按餐費比例':'按人均分')}</select></div>
  ${shares.map((r,i)=>`<div class="diner"><div class="split"><div class="inline">${avatar(r.name,i)}<b>${h(r.name)}</b></div><div class="inline"><strong>${cash(r.amount)}</strong>${claimFor(r)?(db.admin?btn('reviewMoney','待核銷','','pending small'):'<span class="tag">待核銷</span>'):!db.admin?'<span class="tag">'+(r.paid?'已收款':'待付款')+'</span>':btn('foodPaid:'+o.id+':'+i,r.paid?'已收款':'未收款',r.paid?'check':'',r.paid?'settled small':'pending small')}</div></div>
@@ -197,6 +199,7 @@ function delivery(){
  const list=forDate(),rows=combined(),amt=rows.reduce((a,r)=>a+r.total,0),paid=rows.reduce((a,r)=>a+r.paid,0)
  const recent=[...new Set(db.orders.map(o=>o.date))].sort().reverse().slice(0,12)
  return head('外送分帳',db.admin?'依電子明細的日期整理，外送與場地收入分開。':'可建立自己的外送單，並將餐點連結給朋友。別人分給你的餐費可在「我的帳單」查看。',btn('manual','手動新增','plus','outline')+btn('import','匯入外送單','upload','primary'))+
+ (db.dinerAliases?.length?btn('aliases','已記住的姓名配對（'+db.dinerAliases.length+'）','users','outline small'):'')+
  `<div class="split datebar">${datePicker()}<div class="inline">${recent.length?`<select id="recent" aria-label="有訂單的日期"><option value="">查看其他訂單日</option>${opts(recent,'')}</select>`:''}</div></div>`+
  metrics([['外送單',list.length+' 筆'],['當日代收',cash(amt)],['已收款',cash(paid)],['待收款',cash(amt-paid)]])+
  `<div class="columns"><div class="elist">${list.map(orderPanel).join('')||empty('這天還沒有外送單。','food',btn('import','傳送 Uber Eats PDF','upload','primary'))}</div>
@@ -214,6 +217,29 @@ function switchPerson(value,chatMode=false){
  if(chatMode)openChat()
  else notice('目前身分 · '+db.me.name+'（'+roleName()+'）')
 }
+function unlinkedDiners(o){
+ return C.shares(o).filter(r=>!r.paid&&!o.links?.some(l=>l.name===r.name))
+}
+const rememberDiners='<label class="check fullrow"><input type="checkbox" name="remember" checked>記住這次選擇的姓名配對，下次自動帶入</label>'
+function aliases(){
+ const rows=db.dinerAliases.map(a=>`<div class="split totalrow"><div><b>${h(a.name)}</b><small>→ ${h(a.display)} · ${C.ref(a.member)}</small></div>${btn('forgetDiner:'+a.id,'移除','','outline small')}</div>`).join('')
+ show('已記住的姓名配對','<p>這些配對只供你的帳號使用。移除後不影響已建立的帳單。</p>'+rows,'aliases')
+}
+function matchDiners(o){
+ const rows=unlinkedDiners(o)
+ const contacts=db.contacts.slice().sort((a,b)=>a.name.localeCompare(b.name,'zh-Hant'))
+ const fields=rows.map(r=>{
+   const matches=C.suggestedMembers(r.name,contacts)
+   const saved=C.dinerAlias(db.dinerAliases,r.name)
+   const choice=saved?.member||(matches.length===1?matches[0].id:'')
+   const prompt=saved?'暫不連結':matches.length>1?'同名多人，請核對編號':matches.length?'暫不連結':'未找到同名會員，可手動選擇'
+   const options=contacts.map(m=>`<option value="${h(m.id)}" ${m.id===choice?'selected':''}>${h(m.name)} · ${C.ref(m.id)}</option>`).join('')
+   return field(h(r.name)+' · '+cash(r.amount)+(saved?' · 已記住':''),`<select name="member" data-name="${h(r.name)}" data-amount="${r.amount}"><option value="">${prompt}</option>${options}</select>`)
+ }).join('')
+ show('對應會員',`<p>${h(o.shop)} · ${o.date} · 合計 ${cash(o.total)}</p>`+
+ (contacts.length?`<form id="matchDiners" data-order="${o.id}"><p>優先帶入已記住的配對，其次預選唯一同名的會員。請核對姓名與編號，確認後餐費會列入對方的「我的帳單」。留空的餐費可稍後連結。</p>${fields}${rememberDiners}<button class="btn primary wide">確認會員對應</button></form>`:empty('訂單已儲存，等朋友加入會員後即可連結。','users'))+
+ btn('close','稍後處理','','outline wide'),'matchDiners')
+}
 function linkTitle(o,r){
  const link=o.links?.find(l=>l.name===r.name)
  const member=db.contacts.find(m=>m.id===link?.member)
@@ -225,10 +251,11 @@ function linkForm(type,id,k){
  const name=r?.name||p?.name||''
  const selected=o?.links?.find(l=>l.name===name)?.member
  const candidates=db.contacts.filter(m=>m.name===name)
- const value=selected||(candidates.length===1?candidates[0].id:'')
+ const saved=o&&C.dinerAlias(db.dinerAliases,name)
+ const value=selected||saved?.member||(candidates.length===1?candidates[0].id:'')
  const contacts=db.contacts.slice().sort((a,b)=>a.name.localeCompare(b.name,'zh-Hant'))
  show(type==='memberAdd'?'從會員名單加入':'連結會員',contacts.length?`<form id="linkForm" data-kind="${type}" data-id="${id}" data-k="${k||''}"><p>${o?'「'+h(name)+'」的 '+cash(r.amount)+' 餐費會顯示在所選會員的私人帳單。':p?'連結後，會員可查看及修改這筆報名。':'選擇會員代為報名。'}同名時請核對會員編號。</p>
- <span class="field linkfield">${field('會員',`<select name="member" ${selected?'':'required'}><option value="">${selected?'解除連結':'選擇會員'}</option>${contacts.map(m=>`<option value="${m.id}" ${m.id===value?'selected':''}>${h(m.name)} · ${C.ref(m.id)}</option>`).join('')}</select>`)}</span><button class="btn primary wide">確認</button></form>`:empty('尚無會員，請先邀請朋友加入。','users'))
+ <span class="field linkfield">${field('會員',`<select name="member" ${selected?'':'required'}><option value="">${selected?'解除連結':'選擇會員'}</option>${contacts.map(m=>`<option value="${m.id}" ${m.id===value?'selected':''}>${h(m.name)} · ${C.ref(m.id)}</option>`).join('')}</select>`)}</span>${o?rememberDiners:''}<button class="btn primary wide">確認</button></form>`:empty('尚無會員，請先邀請朋友加入。','users'))
 }
 function claimForm(id){
  const r=db.bills.find(r=>r.ref===id&&!r.paid&&!r.waiting)
@@ -356,6 +383,7 @@ function account(){
  show('我的空間',`${whoLabel()}<p class="hint">${roleName()}${!db.admin&&me?' · 會員編號 '+C.ref(me.id):''}</p>
  <div class="tip">${ic('info')}<p>${mode==='demo'?'示範模式會保留這台裝置的試跑內容，與正式資料分開。':OFFLINE?'目前使用此瀏覽器儲存。多人登入和真實 LINE 需連接伺服器版。':'資料由網站同步儲存。'}</p></div>
  ${!db.admin?btn('myrequests','我的申請','list','outline wide')+btn('page:5','我的帳單','wallet','outline wide'):''}
+ ${!raw&&me?.kind==='line'?btn('lineLogout','登出會員','','outline wide'):''}
  ${raw&&mode==='demo'?btn('asFriend',asFriend?'返回屋主畫面':'以朋友身分體驗','user','primary wide'):''}
  ${db.admin?btn('page:4','審核中心','list','outline wide')+btn('pane:members','會員等級','users','outline wide')+btn('switch',mode==='demo'?(live?.lineTest?'切換至測試帳本':'切換至正式空間'):'回到示範模式','refresh','outline wide')+
  (mode==='demo'?btn('reset','重設示範資料','refresh','outline wide'):!OFFLINE?btn('share','邀請會員','share','outline wide')+btn('rotate','重新產生邀請連結','refresh','outline wide'):'')+
@@ -368,6 +396,10 @@ function setup(){
  const cta=OFFLINE||local?link(local?'/setup':'http://127.0.0.1:8788/setup','開啟本機設定頁','primary'):''
  const url=!OFFLINE&&!local&&location.protocol==='https:'?location.origin:''
  show('LINE 串接資料',`<div class="tip">${ic('line',25)}<p>${tip}</p></div>
+ <h3>會員登入 · ${live?.lineEnabled?'已設定 LINE Login':'尚未設定'}</h3>
+ <p class="hint">${OFFLINE?'此為單機版。請在 HTTPS 伺服器版啟用會員登入。':local?'本機單人測試只處理私訊。網站授權請使用 HTTPS 伺服器版。':live?.lineEnabled?'新會員請使用活動邀請連結。已綁定的會員可從首頁登入。':'在官方帳號所屬的 Provider 建立 LINE Login 頻道和 LIFF，勾選 openid 和 profile。將 LIFF_ID 與 LINE_LOGIN_CHANNEL_ID 設定在伺服器後重新啟動。'}</p>
+ ${url?'<p>LIFF Endpoint URL</p><code>'+h(url)+'/</code>':''}
+ <h3>官方帳號私訊</h3>
  ${local?'':`<ol class="help">
  <li>在 LINE Developers 開啟 Messaging API 頻道。從 Basic settings 取得 <b>Channel secret</b> 和個人的 <b>Your user ID</b>，從 Messaging API 取得 <b>Channel access token</b>。</li>
  <li>${OFFLINE?'解壓原始碼包後，雙擊 <b>Start-LINE.cmd</b>。等本機設定頁開啟再輸入三項資料。':'要做單人測試，可在電腦執行 <b>Start-LINE.cmd</b>，或使用伺服器的單人模式。'}純私訊測試不需 LIFF。</li>
@@ -489,7 +521,7 @@ async function say(text){
  openChat();$('#message')?.focus()
 }
 function openImport(){
- show('匯入外送單',`<p>上傳 Uber Eats 的繁體中文 PDF 電子明細，系統會依點餐人整理，核對實付總額後直接加入當天的分帳。</p>
+ show('匯入外送單',`<p>上傳 Uber Eats 的繁體中文 PDF 電子明細，系統會依點餐人整理，核對實付總額後加入當天分帳，並讓你一次對應所有點餐人的會員帳號。</p>
  <label class="drop" id="drop">${ic('upload',30)}<strong>選取 PDF 或拖曳至這裡</strong><span>含文字的電子明細 · 5 MB 以內</span><input id="pdffile" type="file" class="sr" accept="application/pdf,.pdf"></label>
  ${mode==='demo'&&db.admin?btn('sample','使用範例收據試算','receipt','outline wide'):''}
  <details><summary>改用明細文字</summary><form id="paste"><textarea name="text" required rows="7" placeholder="貼上從日期、總計到餐點及所有費用的明細文字"></textarea><button class="btn primary wide">整理分帳</button></form></details>
@@ -520,8 +552,9 @@ async function ingest(file,text=''){
  }finally{uploading=false}
  function finish(id){
    const o=order(id)
-   if(inChat){pushChat('已核對總額，整理完成。請到外送分帳連結會員。\n'+C.bill(o),'','foodday:'+o.date);openChat()}
+   if(inChat){pushChat('已核對總額，整理完成。可在外送分帳核對會員。\n'+C.bill(o),'','foodday:'+o.date);openChat()}
    else goto(3,o.date)
+   matchDiners(o)
    notice('已加入 '+o.date+' 的外送分帳。')
  }
 }
@@ -549,8 +582,17 @@ function downloadCSV(){
 async function action(act,el){
  const [key,id,k]=act.split(':')
  switch(key){
+ case 'lineLogout':
+   if(lineSdk?.isLoggedIn()&&!lineSdk.isInClient())lineSdk.logout()
+   sessionStorage.removeItem('tableday-admin')
+   location.replace('/');break
+ case 'lineRetry':history.replaceState(null,'',memberURL());location.reload();break
+ case 'bindLine':
+   live=await request({type:'bindLine',member:live.pendingLink.id})
+   previewToken=null;finishLogin();notice('已綁定 LINE，原有會員資料已保留。');break
  case 'close':close();break
  case 'page':goto(+id);break
+ case 'adminLogin':adminLogin();break
  case 'account':account();break
  case 'setup':setup();break
  case 'saveLine':download('TableDay-LINE.txt','\ufeff'+$('#sharetext').dataset.sheet,'text/plain;charset=utf-8');break
@@ -578,6 +620,12 @@ async function action(act,el){
  case 'ratios':ratioForm();break
  case 'deleteExpense':if(confirm('刪除後本月結餘將重新計算，確定嗎？')){await update({type:'deleteExpense',id});close();notice('支出已刪除。')}break
  case 'party':changeParty(id,k);break
+ case 'aliases':aliases();break
+ case 'forgetDiner':
+  await update({type:'forgetDiner',id})
+  if(db.dinerAliases.length)aliases();else close()
+  notice('已移除配對，原有帳單不變。');break
+ case 'matchDiners':matchDiners(order(id));break
  case 'foodLink':case 'memberAdd':case 'seatLink':linkForm(key,id,k);break
  case 'more':more=true;render();break
  case 'search':showSearch=!showSearch;q='';render();$('#query')?.focus();break
@@ -622,6 +670,11 @@ async function action(act,el){
 async function submit(form,submitter){
  const data=new FormData(form),v=Object.fromEntries(data),code=form.dataset.code
  switch(form.id){
+ case 'matchDiners':{
+  const assignments=[...form.querySelectorAll('select')].filter(el=>el.value).map(el=>({name:el.dataset.name,amount:+el.dataset.amount,member:el.value}))
+  if(assignments.length)await update({type:'linkDiners',orderId:form.dataset.order,assignments,remember:!!v.remember})
+  close();notice(assignments.length?'已連結 '+assignments.length+' 筆餐費。':'已保留訂單，尚未連結會員。');break
+ }
  case 'lineUrl':lineDetails(v.base);break
  case 'eventform':{
   const id=await update({type:db.caps.publish?'save':'propose',event:{...v,cap:+v.cap,fee:Math.round(v.fee*100),art:+v.art,closed:!!v.closed}})
@@ -641,7 +694,7 @@ async function submit(form,submitter){
  case 'ratioForm':await update({type:'ratios',month:focus.slice(0,7),ratios:data.getAll('pct').map(Number)});close();notice('已更新本月預算。');break
  case 'linkForm':{
    const {kind,id,k}=form.dataset
-   if(kind==='foodLink'){const name=C.shares(order(id))[+k].name;await update({type:'linkFood',orderId:id,name,member:v.member});close();notice(v.member?'帳單已連結會員。':'已解除連結。')}
+   if(kind==='foodLink'){const name=C.shares(order(id))[+k].name;await update({type:'linkFood',orderId:id,name,member:v.member,remember:!!v.remember});close();notice(v.member?'帳單已連結會員。':'已解除連結。')}
    else{await update({type:kind==='memberAdd'?'add':'linkSeat',code:id,person:k,member:v.member});detail(id)}
    break
  }
@@ -651,7 +704,7 @@ async function submit(form,submitter){
  case 'rename':await update({type:'rename',orderId:form.dataset.order,i:+form.dataset.index,name:v.name});close();break
  case 'manual':{
   const items=data.getAll('diner').map((name,i)=>({name,label:data.getAll('label')[i],qty:1,amount:Math.round(100*data.getAll('amount')[i])}))
-  await update({type:'manual',order:{shop:v.shop,date:v.date,clock:v.clock,items,fees:[{label:'共同費用',amount:Math.round(100*v.fees)},{label:'折抵',amount:-Math.round(100*v.discount)}].filter(f=>f.amount)}});goto(3,v.date);break
+  const id=await update({type:'manual',order:{shop:v.shop,date:v.date,clock:v.clock,items,fees:[{label:'共同費用',amount:Math.round(100*v.fees)},{label:'折抵',amount:-Math.round(100*v.discount)}].filter(f=>f.amount)}});goto(3,v.date);matchDiners(order(id));break
  }
  case 'login':adminKey=v.key;sessionStorage.setItem('tableday-admin',v.key);await start();break
  }
@@ -702,17 +755,33 @@ document.addEventListener('keydown',ev=>{
  else if(!ev.shiftKey&&document.activeElement===a.at(-1)){ev.preventDefault();a[0].focus()}
  }
 })
+let previewToken=null,loginConfig=null
+const memberURL=()=>invite?'/#invite='+encodeURIComponent(invite)+(initialEvent?'&event='+encodeURIComponent(initialEvent):''):'/?member=1'
+function loginPanel(title,body){
+ root.innerHTML='<main class="wrap onboarding"><section class="panel">'+logo+'<h2>'+title+'</h2>'+body+'</section></main>'
+}
 async function initLine(){
  if(OFFLINE)return true
  const key='tableday-line-next'
- let saved
- try{saved=JSON.parse(sessionStorage.getItem(key))}catch{}
- if(!invite&&query.has('code')&&query.has('state')&&saved?.expires>Date.now()){
-   invite=saved.invite;initialEvent=saved.event||'';mode='live'
+ const callback=query.has('error')||query.has('code')&&query.has('state')
+ if(callback){
+   lineRequested=true
+   let saved
+   try{saved=JSON.parse(sessionStorage.getItem(key));sessionStorage.removeItem(key)}catch{}
+   if(!saved||!(saved.expires>Date.now()))throw Error('登入連結已逾時，請從原邀請連結重新登入。')
+   invite=saved.invite;initialEvent=saved.event||''
+   if(query.has('error'))throw Error('已取消 LINE 授權，尚未登入。')
  }
- if(!invite)return true
- const config=await fetch('/api/line/config').then(res=>res.json())
- if(!config.liffId)return true
+ const member=query.get('member')==='1'
+ if(member)lineRequested=true
+ if(!invite&&!lineRequested)return true
+ loginConfig=await fetch('/api/line/config').then(res=>res.json())
+ if(loginConfig.incomplete)throw Error('LINE 登入設定不完整，請聯絡屋主。')
+ if(!loginConfig.liffId){
+   if(lineRequested)throw Error('尚未開通 LINE 登入。')
+   return true
+ }
+ mode='live'
  lineRequested=true
  root.innerHTML=empty('正在連結 LINE 會員資料…','line')
  if(!window.liff)await new Promise((resolve,reject)=>{
@@ -722,27 +791,54 @@ async function initLine(){
    document.head.appendChild(script)
  })
  lineSdk=window.liff
- await lineSdk.init({liffId:config.liffId})
+ await lineSdk.init({liffId:loginConfig.liffId})
  if(!lineSdk.isLoggedIn()){
+   if(callback||lineSdk.isInClient())throw Error('LINE 未完成登入，請重新授權。')
    sessionStorage.setItem(key,JSON.stringify({invite,event:initialEvent,expires:Date.now()+600000}))
    lineSdk.login({redirectUri:location.origin+'/'})
    return false
  }
  if(!lineSdk.getIDToken())throw Error('LINE 未提供身分授權，請確認 openid 與 profile。')
- history.replaceState(null,'','/#invite='+encodeURIComponent(invite)+(initialEvent?'&event='+encodeURIComponent(initialEvent):''))
+ history.replaceState(null,'',memberURL())
  sessionStorage.removeItem(key)
  return true
 }
 async function start(){
  storage.put('user',token)
  if(!OFFLINE){
-  try{if(!await initLine())return;live=await request({type:'load'});if(live.lineTest)mode='live'}
+  try{
+   if(!await initLine())return
+   previewToken=lineSdk?.getIDToken()
+   live=await request({type:'load'})
+   if(live.pendingLink){
+     const p=live.pendingLink
+     loginPanel('確認綁定 LINE','<p>這台裝置的會員 <b>'+h(p.name)+'（'+C.ref(p.id)+'）</b> 將綁定至 LINE 帳號 <b>'+h(p.lineName)+'</b>。</p><p>綁定後保留報名、帳單及會員權限，並使用 LINE 顯示名稱。若是共用裝置，請先確認兩個帳號都屬於你。</p>'+btn('bindLine','確認綁定','line','primary wide')+btn('lineLogout','取消並登出','','outline wide'))
+     return
+   }
+   previewToken=null
+   if(live.lineTest)mode='live'
+  }
   catch(e){
-   if(invite){root.innerHTML=empty(h(e.message||'邀請連結無效或已過期，請洽屋主。'),'info');return}
-   show('主辦人登入',`<form id="login">${field('輸入伺服器設定的管理金鑰',input('key','','password','required autofocus'))}<button class="btn primary wide">登入</button></form>`,'login')
+   if(invite||lineRequested){
+     history.replaceState(null,'',memberURL())
+     loginPanel('尚未登入','<p>'+h(e.message||'請重新登入。')+'</p>'+btn('lineRetry','重新登入','refresh','primary wide')+btn('lineLogout','返回首頁','','outline wide'))
+     return
+   }
+   if(!adminKey)loginConfig=await fetch('/api/line/config').then(res=>res.json()).catch(()=>null)
+   if(loginConfig?.liffId&&!adminKey){
+     loginPanel('信義桌遊小屋','<p>使用 LINE 登入，查看你的報名與帳單。首次加入請使用屋主提供的邀請連結。</p><p class="hint">授權後會使用 LINE 帳號識別碼和顯示名稱，與官方帳號共用會員資料。</p>'+btn('lineRetry','使用 LINE 登入','line','primary wide')+btn('adminLogin','主辦人登入','','outline wide'))
+     return
+   }
+   adminLogin()
    if(adminKey)problem(e);return
   }
  }
+ finishLogin()
+}
+function adminLogin(){
+   show('主辦人登入',`<form id="login">${field('輸入伺服器設定的管理金鑰',input('key','','password','required autofocus'))}<button class="btn primary wide">登入</button></form>`,'login')
+}
+function finishLogin(){
  close();restore();render()
  if(db.me&&initialEvent&&event(initialEvent))detail(initialEvent)
 }

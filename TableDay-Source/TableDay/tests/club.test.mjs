@@ -179,6 +179,18 @@ test('standalone single-file UI templates and simulated chat',async()=>{
  assert.match(querySelector('#layer').innerHTML,/382/)
  exec('goto(3)')
  assert.match(querySelector('#root').innerHTML,/1,024/)
+ assert.match(querySelector('#root').innerHTML,/對應未連結會員/)
+ await exec("ingest(null,sampleText.replace('巷口牛肉麵','測試餐廳'))")
+ assert.match(querySelector('#layer').innerHTML,/確認會員對應/)
+ exec("db.contacts=[{name:'小宇',id:'first001'},{name:'小宇',id:'other002'}];matchDiners(db.orders[0])")
+ assert.match(querySelector('#layer').innerHTML,/同名多人/)
+ assert.doesNotMatch(querySelector('#layer').innerHTML,/value="first001" selected/)
+ exec("db.dinerAliases=[{id:'test',name:'小宇',member:'other002',display:'小宇'}];matchDiners(db.orders[0])")
+ assert.match(querySelector('#layer').innerHTML,/value="other002" selected/)
+ assert.match(querySelector('#layer').innerHTML,/已記住/)
+ exec("db.dinerAliases=[];db.contacts.pop();matchDiners(db.orders[0])")
+ assert.match(querySelector('#layer').innerHTML,/value="first001" selected/)
+ exec("close()")
  await exec("action('asFriend')")
  assert.equal(exec('db.admin'),false)
  assert.ok(!querySelector('#root').innerHTML.includes('新增活動'))
@@ -509,4 +521,120 @@ test('public budget uses prior gross receipts across years, including an idle mo
  const feb=c.view(s,'sim-0',false).reports['2027-02']
  assert.equal(feb.previousNet,-10000)
  assert.equal(feb.budget,50000)
+})
+
+test('batch receipt mapping is private, atomic and protects existing links',()=>{
+ const s=c.seedProfiles(c.fresh()),run=(a,i=0)=>c.apply(s,a,'sim-'+i,false)
+ const orderId=run({type:'receipt',text})
+ const rows=c.shares(s.orders[0])
+ const assignments=rows.slice(0,2).map(({name,amount},i)=>({name,amount,member:s.members[i+1].id}))
+ const action={type:'linkDiners',orderId,assignments}
+ assert.throws(()=>run(action,2),/權限/)
+ for(const invalid of [{member:'missing'},{amount:-1},{name:rows[0].name,amount:rows[0].amount}]){
+   assert.throws(()=>run({...action,assignments:[assignments[0],{...assignments[1],...invalid}]}))
+   assert.equal(s.orders[0].links?.length||0,0)
+ }
+ run(action)
+ assert.throws(()=>run(action),/分帳已變更/)
+ assert.equal(s.orders[0].links.length,2)
+ assignments.forEach(({amount},i)=>assert.deepEqual(c.view(s,'sim-'+(i+1),false).bills.map(b=>b.amount),[amount]))
+ assert.equal(c.view(s,'sim-3',false).bills.length,0)
+ assert.equal(c.suggestedMembers('Ａ B',[{name:'ab'}]).length,1)
+ assert.equal(c.suggestedMembers('小宇',[{name:'小宇'},{name:'小 宇'}]).length,2)
+ assert.equal(c.suggestedMembers('小宇',[]).length,0)
+})
+
+test('saved receipt names survive reload, stay private and support correction and forgetting',()=>{
+ const s=c.seedProfiles(c.fresh()),run=(a,i=0)=>c.apply(s,a,'sim-'+i,false)
+ const orderId=run({type:'receipt',text}),[r,t]=c.shares(s.orders[0])
+ const member=s.members[1].id,other=s.members[2].id
+ const link={type:'linkFood',orderId,name:r.name,member,remember:true}
+ run(link)
+ const list=()=>c.view(JSON.parse(JSON.stringify(s)),'sim-0',false).dinerAliases
+ const saved=c.dinerAlias(list(),' '+r.name+' ')
+ assert.equal(saved.member,member)
+ assert.deepEqual(c.view(s,'sim-1',false).dinerAliases,[])
+ assert.deepEqual(c.view(s,'host',true).dinerAliases,[])
+ run({type:'forgetDiner',id:saved.id},1)
+ run({...link,member:other,remember:false})
+ assert.equal(list()[0].member,member)
+ run({...link,member:other})
+ assert.equal(list().length,1)
+ assert.equal(list()[0].member,other)
+ run({type:'linkDiners',orderId,remember:true,assignments:[{name:t.name,amount:t.amount,member}]})
+ assert.equal(list().length,2)
+ run({type:'forgetDiner',id:saved.id})
+ assert.equal(list().length,1)
+ assert.equal(s.orders[0].links.length,2)
+ c.apply(s,link)
+ assert.equal(c.view(s,'host',true).dinerAliases[0].member,member)
+ assert.equal(c.dinerAlias(list(),r.name),undefined)
+})
+test('LINE binding keeps the original membership and seats, direct sign-in requires membership',async()=>{
+ const {env}=lineEnv(),web=c.uid(),host=c.uid(),sub='U'+c.uid()
+ const {invite}=(await call(env,{type:'save',event},host,'',true)).data
+ const old=(await call(env,{type:'join',code:'101',name:'舊會員'},web,invite)).data
+ assert.ok(old.me.id)
+ env.NODE_SERVICE=true
+ env.LINE_LOGIN_CHANNEL_ID='777'
+ assert.equal((await call(env,{type:'load'},web,invite)).status,503)
+ env.LIFF_ID='777-test'
+ env.lineFetch=async(_,o)=>Response.json({name:'顯示名稱',sub,iss:'https://access.line.me',aud:'777',exp:Date.now()/1000+(o.body.get('id_token')==='expired'?-60:600)})
+ async function login(key,device=web,body={type:'load'},token='token'){
+   const res=await app.fetch(new Request(url+'/api/club',{method:'POST',headers:{'x-table-user':device,'x-invite':key,'x-line-id-token':token,'x-admin':env.ADMIN_KEY},body:JSON.stringify(body)}),env)
+   return {status:res.status,...await res.json()}
+ }
+ assert.equal((await login('')).status,403)
+ assert.equal((await login(invite,web,undefined,'expired')).status,400)
+ const preview=await login(invite)
+ assert.equal(preview.pendingLink.id,old.me.id)
+ assert.equal(preview.events,undefined)
+ assert.equal((await login(invite,web,{type:'bindLine',member:c.uid()})).status,400)
+ const bound=await login(invite,web,{type:'bindLine',member:old.me.id})
+ assert.equal(bound.me.kind,'line')
+ assert.equal(bound.me.id,old.me.id)
+ assert.equal(bound.me.name,'顯示名稱')
+ assert.equal(bound.events[0].people[0].mine,true)
+ assert.deepEqual(bound.bills.map(b=>b.ref),old.bills.map(b=>b.ref))
+ assert.equal((await login(invite,web,{type:'bindLine',member:old.me.id})).status,400)
+ await call(env,{type:'invite'},host,'',true)
+ assert.equal((await login(invite)).status,403)
+ const next=await login('',c.uid())
+ assert.equal(next.admin,false)
+ assert.equal(next.me.id,old.me.id)
+ assert.equal((await call(env,{type:'load'},host,'',true)).data.members.length,1)
+})
+
+test('LINE browser sign-in restores the event, handles cancellation and keeps tokens out of storage',async()=>{
+ const shell=await (await app.fetch(new Request(url+'/'),{})).text()
+ const script=shell.match(/<script type="module">([\s\S]*?)<\/script>/)[1]
+ const values=new Map(),invite=c.uid(),origin=new URL(url).origin
+ const storage={getItem:k=>values.get(k)??null,setItem:(k,v)=>values.set(k,v),removeItem:k=>values.delete(k)}
+ async function visit(hash,search,logged=false){
+   const nodes={},out={}
+   const querySelector=k=>nodes[k]??={innerHTML:'',classList:{add(){},remove(){}},dataset:{},focus(){},scrollIntoView(){}}
+   const liff={init:async()=>{},isInClient:()=>false,isLoggedIn:()=>logged,login:v=>out.redirect=v.redirectUri,getIDToken:()=>logged?'mock-private-token':null}
+   const fetch=async(path,o)=>{
+     if(path==='/api/line/config')return Response.json({liffId:'test'})
+     out.headers=o.headers
+     return Response.json({pendingLink:{id:c.uid(),name:'小宇',lineName:'阿翔'}})
+   }
+   const ctx=vm.createContext({console,URL,URLSearchParams,TextDecoder,TextEncoder,location:{hash,search,origin},history:{replaceState:(_,__,p)=>out.path=p},crypto:webcrypto,fetch,window:{liff,addEventListener(){}},document:{querySelector,addEventListener(){},body:querySelector('body')},localStorage:storage,sessionStorage:storage,structuredClone,scrollTo(){},clearTimeout(){},setTimeout(){},setInterval(){}})
+   await vm.runInContext(script,ctx)
+   out.html=querySelector('#root').innerHTML
+   return out
+ }
+ const hash='#invite='+invite+'&event=101'
+ assert.equal((await visit(hash,'')).redirect,origin+'/')
+ const denied=await visit('','?error=access_denied&state=xyz')
+ assert.match(denied.html,/取消 LINE 授權/)
+ assert.equal(denied.headers,undefined)
+ assert.equal(denied.path,'/'+hash)
+ await visit(hash,'')
+ const accepted=await visit('','?code=abc&state=xyz',true)
+ assert.equal(accepted.path,'/'+hash)
+ assert.equal(accepted.headers['X-Invite'],invite)
+ assert.equal(accepted.headers['X-Line-ID-Token'],'mock-private-token')
+ assert.match(accepted.html,/確認綁定/)
+ assert.ok(!JSON.stringify([...values]).includes('mock-private-token'))
 })
