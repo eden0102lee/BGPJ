@@ -10,10 +10,10 @@ function authPage(title,body){
   <section class="panel gatecard"><h2>${title}</h2><div class="issue" id="issue" role="alert" ${authNotice?'':'hidden'}>${h(authNotice)}</div>${body}</section></main></div>`
   authNotice=''
 }
-function loginPage(){
+function loginPage(retry=false){
   authPage('登入',`<form id="siteLogin" class="stack-form">${field('帳號',input('username','','text','required autofocus maxlength="24" autocomplete="username" autocapitalize="none" spellcheck="false"'))}
   ${field('密碼',input('password','','password','required maxlength="128" autocomplete="current-password"'))}<button class="btn primary wide">登入</button></form>${lineButton('使用 LINE 登入')}
-  <details><summary>還沒有帳號，或忘記密碼？</summary><p class="hint">新朋友請開啟屋主給你的邀請連結註冊。忘記密碼或尚未啟用帳號時，請屋主產生登入連結，原有報名與帳單都會保留。</p>${btn('ownerSetup','屋主忘記密碼','','link')}</details>`)
+  <details><summary>還沒有帳號，或忘記密碼？</summary><p class="hint">新朋友請開啟屋主給你的邀請連結註冊。忘記密碼或尚未啟用帳號時，請屋主產生登入連結，原有報名與帳單都會保留。</p>${btn('ownerSetup','屋主忘記密碼','','link')}</details>${retry?btn('retryAuth','重新讀取登入方式','refresh','outline wide'):''}`)
 }
 function registerPage(){
   authPage('加入信義桌遊小屋',`<form id="siteRegister" class="stack-form">${field('顯示名稱',input('name','','text','required autofocus maxlength="40" autocomplete="nickname" placeholder="朋友認得出你的名字"'))}${accountField()}${passwordFields()}
@@ -31,9 +31,10 @@ async function resetPage(){
   <form id="siteReset" class="stack-form">${accountField(who.username,!!who.username)}${passwordFields()}<button class="btn primary wide">${who.username?'儲存新密碼':'啟用帳號'}</button></form>`)
 }
 async function hostedRequest(a){
+  const current=db
   try{return await post('club',a)}
   catch(e){
-    if(e.status===401&&db){authNotice='登入已失效，請重新登入。';loginPage()}
+    if(e.status===401&&current&&db===current){authNotice='登入已失效，請重新登入。';loginPage()}
     throw e
   }
 }
@@ -55,12 +56,17 @@ async function hostedStart(){
     try{return await enter()}
     catch(e){if(e.status!==401){authNotice=e.message}}
   }
-  try{siteStatus=await post('auth/status')}catch(e){authNotice=e.message;return loginPage()}
+  try{siteStatus=await post('auth/status')}catch(e){authNotice=e.message;return loginPage(true)}
   if(!authNotice){authNotice=siteNotice;siteNotice=''}
   if(!siteStatus.owner)return ownerPage()
   if(resetToken)try{return await resetPage()}catch(e){resetToken='';authNotice=e.message}
   if(invite){
-    if((await post('auth/invite',{invite})).valid)return registerPage()
+    try{
+      if((await post('auth/invite',{invite})).valid)return registerPage()
+    }catch(e){
+      authNotice=e.message
+      return authPage('暫時無法驗證邀請連結',`<p>已保留邀請連結；網路恢復後可在此重新驗證，不需再向屋主索取連結。</p>${btn('retryAuth','重新驗證邀請','refresh','primary wide')}${btn('toLogin','已有帳號，直接登入','','link wide')}`)
+    }
     invite='';authNotice||='邀請連結已失效，請向屋主索取新的連結。'
   }
   loginPage()
@@ -74,7 +80,7 @@ function hostedAccount(){
   ${!db.admin&&me.kind!=='line'&&db.lineEnabled?btn('lineBind','連結 LINE','line','outline wide'):''}${me.kind==='line'&&a.password?btn('lineUnlink','解除 LINE 連結','','outline wide'):''}
   ${btn('siteLogoutOthers','登出其他裝置','','outline wide')}${btn('siteLogout','登出','','link danger wide')}`)
 }
-const goLine=async bind=>location.assign((await post('auth/line',{bind,invite,event:initialEvent})).url)
+const goLine=async bind=>{const wanted=Number(hash.get('page'));location.assign((await post('auth/line',{bind,invite,event:initialEvent,page:[3,5].includes(wanted)?wanted:0})).url)}
 // Months stored away by the server are fetched only when someone asks for them.
 async function historyBox(month=db.closedMonths[0]){
   const {bills,records}=await post('club',{type:'history',month})
@@ -90,6 +96,20 @@ async function exportMonth(){
   const cell=x=>'"'+String(x).replace(/^[=+@\-\t]/,a=>"'"+a).replaceAll('"','""')+'"'
   download('付款紀錄_'+month+'.csv','\ufeff'+[['日期','類別','項目','姓名','人數','金額','狀態'],...rows.map(r=>[r.date,r.kind,r.title,r.name,r.count,r.amount/100,r.state])].map(r=>r.map(cell).join(',')).join('\r\n'),'text/csv;charset=utf-8')
 }
+async function signOut(){
+  await post('auth/logout')
+  // Clear the local view before making any optional sign-in metadata request.
+  db=live=raw=null
+  invite=initialEvent=resetToken=siteNotice=authNotice=''
+  for(const key of ['invite','event','page','reset','notice'])hash.delete(key)
+  page=0;focus=day();month=focus.slice(0,7);filter='全部';q='';showSearch=more=false
+  reviewPane='';wishPane='all';feeFilter=''
+  toast.textContent='';toast.classList.remove('show')
+  siteStatus={}
+  loginPage()
+  try{siteStatus=await post('auth/status');loginPage()}
+  catch(e){authNotice='已登出。'+e.message;loginPage(true)}
+}
 async function hostedAction(key,id){
   switch(key){
   case 'history':await historyBox(id);return true
@@ -99,9 +119,10 @@ async function hostedAction(key,id){
   case 'lineUnlink':
     if(confirm('解除後需以帳號密碼登入，LINE 私訊也不再對應到這個會員。確定解除嗎？')){await post('auth/unlinkLine');live=await post('club',{type:'load'});finishLogin();notice('已解除 LINE 連結。')}
     return true
+  case 'retryAuth':await hostedStart();return true
   case 'toLogin':invite='';loginPage();return true
   case 'ownerSetup':ownerPage();return true
-  case 'siteLogout':await post('auth/logout');live=null;siteStatus=await post('auth/status');loginPage();return true
+  case 'siteLogout':await signOut();return true
   case 'siteLogoutOthers':await post('auth/logoutOthers');close();notice('其他裝置已登出。');return true
   case 'siteName':show('變更顯示名稱',`<form id="siteName">${field('顯示名稱',input('name',db.me.name,'text','required autofocus maxlength="40"'))}<p class="hint">已送出的報名會保留當時的名稱。</p><button class="btn primary wide">儲存</button></form>`);return true
   case 'sitePassword':{
