@@ -266,3 +266,36 @@ site('LINE stale bill code recovers current unpaid selections without stale meth
   assert.ok(options().every(x=>!x.data.startsWith('申請核銷 ')&&!x.data.startsWith('付款 ')))
   assert.equal((await load(old)).bills.every(b=>b.waiting&&!b.paid),true)
 })
+
+site('LINE ambiguous count and malformed time arguments fail before signup, while prose survives',async t=>{
+  const {browser,line,dm,load,event,invite}=await rehearsal(t),old=browser()
+  await line(old,'old',{invite})
+  const code=await event('合成語法檢查',3)
+  for(const tail of ['3.5人','三人','2位','1e1','3','0人','3人 +1','3人+1','3人,4人','3人 4人','+2 3人','3人 三位','19:00-21:00','3人 19:00–21:00','19:10','3人 19:15 21:50']){
+    const result=await dm('old','參加 '+code+' '+tail)
+    assert.match(result,/請明確指定|請輸入兩個到離時間|10 分鐘/,tail)
+    const current=await load(old)
+    assert.equal(current.events.find(e=>e.code===code).people.some(p=>p.mine),false,tail)
+    assert.equal(current.bills.length,0,tail)
+  }
+  for(const [i,tail,total,arrival,departure,memo] of [
+    [0,'３人',3,'','',''],
+    [1,'3 人',3,'','',''],
+    [2,'+ ２',3,'','',''],
+    [3,'＋０',1,'','',''],
+    [4,'3人 19:10 21:50 晚到',3,'19:10','21:50','晚到'],
+    [5,'3人 備註 4人會在旁觀戰',3,'','','備註 4人會在旁觀戰'],
+    [6,'帶桌遊，3號桌',1,'','','帶桌遊,3號桌'],
+    [7,'3人 19:00 21:00 備註 2位稍晚',3,'19:00','21:00','備註 2位稍晚'],
+    [8,'3人 - 21:00',3,'','21:00',''],
+    [9,'3人 19:10 -',3,'19:10','','']
+  ]){
+    const e=await event('合成合法語法 '+i,4+i)
+    assert.match(await dm('old','參加 '+e+' '+tail),new RegExp('應付 \\$'+total*100),tail)
+    const current=await load(old),seat=current.events.find(v=>v.code===e).people.find(p=>p.mine)
+    assert.equal(C.party(seat),total,tail)
+    assert.equal(seat.arrival,arrival,tail);assert.equal(seat.departure,departure,tail);assert.equal(seat.memo,memo,tail)
+    assert.equal(current.bills.find(b=>b.code===e).amount,total*10000,tail)
+  }
+  assert.match(await dm('old','到離 '+code+' 19:00-21:00'),/請輸入/)
+})
