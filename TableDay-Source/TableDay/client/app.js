@@ -201,12 +201,21 @@ function ratioForm(){
  show(r.month+' 預算比例',`<form id="ratioForm" class="formgrid">${r.cats.map((c,i)=>field(c.label+'（%）',input('pct',c.ratio,'number','required min="0" max="100" step="1"'),'fullrow')).join('')}<p class="hint fullrow">以 ${r.previousMonth} 實收入場費 ${cash(r.budget)} 分配，合計需為 100%。設定只套用這個月，不改變已記錄的支出。</p><button class="btn primary fullrow">套用比例</button></form>`)
 }
 const forDate=()=>db.orders.filter(o=>o.date===focus)
+// Only a uniquely linked member identifies the same diner across receipts.
+function dinerIdentity(o,r){
+  const links=(o.links||[]).filter(l=>l.name===r.name)
+  const member=links.length===1&&db.contacts.find(m=>m.id===links[0].member)
+  if(member)return {key:JSON.stringify(['member',member.id]),name:member.name+' · '+C.ref(member.id)}
+  const reason=links.length?'待核對':'未連結'
+  return {key:JSON.stringify(['diner',o.id,r.name]),name:r.name+' · '+reason+' · '+o.shop+' ('+C.ref(o.id)+')'}
+}
 function combined(){
   const map=new Map()
   for(const o of forDate())for(const r of C.shares(o)){
-    const record=map.get(r.name)||{name:r.name,base:0,fee:0,total:0,paid:0,n:0}
+    const {key,name}=dinerIdentity(o,r)
+    const record=map.get(key)||{name,base:0,fee:0,total:0,paid:0,n:0}
     record.base+=r.base;record.fee+=r.fee;record.total+=r.amount;record.paid+=r.paid?r.amount:0;record.n++
-    map.set(r.name,record)
+    map.set(key,record)
   }
   return [...map.values()]
 }
@@ -233,7 +242,7 @@ function delivery(){
  `<div class="split datebar">${datePicker()}<div class="inline">${recent.length?`<select id="recent" aria-label="有訂單的日期"><option value="">查看其他訂單日</option>${opts(recent,'')}</select>`:''}</div></div>`+
  metrics([['外送單',list.length+' 筆'],['當日代收',cash(amt)],['已收款',cash(paid)],['待收款',cash(amt-paid)]])+
  `<div class="columns"><div class="elist">${list.map(orderPanel).join('')||empty('這天還沒有外送單。','food',btn('import','傳送 Uber Eats PDF','upload','primary'))}</div>
- <aside><section class="panel"><div class="split"><h3>每人合計</h3><span class="quiet">${rows.length} 人</span></div><p>僅計外送，不含入場費。</p>${rows.map(r=>`<div class="split totalrow"><div><b>${h(r.name)}</b><small>${r.n} 筆 · ${r.total===r.paid?'已結清':'待收 '+cash(r.total-r.paid)}</small></div><strong>${cash(r.total)}</strong></div>`).join('')}
+ <aside><section class="panel"><div class="split"><h3>每人合計</h3><span class="quiet">${rows.length} 組</span></div><p>僅計外送，不含入場費。依已連結會員合計，未連結或待核對的餐費各自列出。</p>${rows.map(r=>`<div class="split totalrow"><div><b>${h(r.name)}</b><small>${r.n} 筆 · ${r.total===r.paid?'已結清':'待收 '+cash(r.total-r.paid)}</small></div><strong>${cash(r.total)}</strong></div>`).join('')}
  ${list.length?btn('copyday','複製當日分帳','copy','primary wide')+(raw&&db.admin?btn('dayChat','在屋主私訊預覽','line','outline wide'):''):mode==='demo'&&db.admin?btn('sample','試用範例收據','receipt','outline wide'):btn('manual','手動補登','plus','outline wide')}</section>
  <div class="tip">${ic('info')}<p>餐點各付，外送費、服務費與折扣合併分攤。餘數按小數餘額由大到小分配，同額依明細順序。點「連結會員」後，該會員可查帳。若暱稱重複，請先修改點餐人。已收款時會鎖定分攤設定。</p></div></aside></div>`
 }
@@ -875,7 +884,15 @@ async function action(act,el){
  case 'copybill':await copy(C.bill(order(id)));break
  case 'dayChat':pushChat(dailyBill(),'屋主');openChat();break
  case 'deleteOrder':if(confirm('確定刪除這張外送單並重新計算當日分帳嗎？'))await update({type:'deleteOrder',orderId:id});break
- case 'foodPaid':{const r=C.shares(order(id))[+k];await update({type:'foodPaid',orderId:id,name:r.name,on:!r.paid});break}
+ case 'foodPaid':{
+  if(!db.admin)throw Error('只有大師玩家可確認外送收款。')
+  const o=order(id),r=o&&C.shares(o)[+k]
+  if(!r)throw Error('找不到這筆餐費，請重新整理。')
+  const verb=r.paid?'改回未收款':'標記已收款'
+  const diner=dinerIdentity(o,r).name
+  if(confirm(verb+'？\n'+diner+'\n'+o.date+' · '+o.shop+' · 外送費 '+cash(r.amount)+'\n只變更這張訂單的「'+r.name+'」收款狀態，不影響入場費。'))await update({type:'foodPaid',orderId:id,name:r.name,on:!r.paid})
+  break
+ }
  case 'rename':{
  const item=order(id).items[+k]
  show('指定點餐人',`<form id="rename" data-order="${id}" data-index="${k}"><p>${h(item.label)} · ${cash(item.amount)}</p>${field('姓名或暱稱',input('name',item.name,'text','required maxlength="36" autofocus list="members"'))}<datalist id="members">${opts([...new Set(onDay(focus).flatMap(e=>e.people.map(p=>p.name)).filter(Boolean))],'')}</datalist><button class="btn primary wide">儲存並重算</button></form>`);break
