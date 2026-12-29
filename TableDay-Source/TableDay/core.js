@@ -808,6 +808,22 @@ function tableDay(){
     if(found.length!==1)fail('找不到唯一的紀錄，請重新查詢或在網站確認。')
     return found[0]
   }
+  // A short LINE display code is usable only if it selects exactly one of the member's bills.
+  // Count all own bills, including settled/pending ones; never silently pick an eligible collision.
+  const billEligible=b=>!b.paid&&!b.waiting&&!b.needsReview&&b.amount>0
+  function lineBill(rows,number){
+    const matches=rows.filter(b=>ref(b.ref)===number.toUpperCase())
+    return matches.length===1&&billEligible(matches[0])?matches[0]:null
+  }
+  const lineBillChoices=rows=>rows.filter(b=>billEligible(b)&&lineBill(rows,ref(b.ref))===b)
+  function lineBillRecovery(rows,link){
+    const available=lineBillChoices(rows),other=rows.filter(b=>!b.paid)
+    const lines=available.slice(0,22).map(b=>b.date+' '+b.title+' · '+b.kind+' '+cash(b.amount)+' · #'+ref(b.ref))
+    if(rows.some(b=>billEligible(b)&&!available.includes(b)))lines.push('另有帳單的簡短編號重複，請到網站逐筆確認。')
+    if(other.some(b=>b.waiting&&!b.needsReview))lines.push('已送審的帳單請到「我的申請」查看待核銷狀態。')
+    if(rows.some(b=>b.needsReview))lines.push('待人工核對的帳單請先聯絡屋主。')
+    return '這個帳單編號無法選取，可能已更新、結清、送審或重複。\n'+(available.length?'請重新選擇自己的待付款帳單：\n':'目前沒有可在 LINE 申請核銷的帳單。\n')+lines.join('\n')+link
+  }
   function queue(v){
     return [...(v.caps.requests?v.proposals:[]),...(v.caps.money?v.claims:[])].filter(r=>r.state==='pending'&&r.author!==v.me?.id)
   }
@@ -897,11 +913,14 @@ function tableDay(){
     if(/^(付款方式|如何付款|怎麼付款)$/.test(text))return '請依屋主提供的方式完成付款，再到網站帳單申請核銷；送出後等待屋主確認。'+billsLink
     if(['付款','申請核銷','已付款','我已付款'].includes(cmd)&&!n)return bot(s,'帳單',user,name,admin,receiptHelp,web)+billsLink
     if(cmd==='付款'){
-      const b=lookup(v.bills.filter(r=>!r.waiting&&!r.paid),n)
+      const b=lineBill(v.bills,n)
+      if(!b)return lineBillRecovery(v.bills,billsLink)
       return b.date+' '+b.title+' · '+b.kind+(b.count>1?'（含同行共 '+b.count+' 人）':'')+' '+cash(b.amount)+'\n已付款再選擇付款方式送審。送出後須等核銷確認。'+billsLink
     }
     if(['申請核銷','已付款','我已付款'].includes(cmd)){
-      const b=lookup(v.bills,n),[method,...other]=tail.replace(/^LINE Pay/,'LINEPay').split(' ')
+      const b=lineBill(v.bills,n)
+      if(!b)return lineBillRecovery(v.bills,billsLink)
+      const [method,...other]=tail.replace(/^LINE Pay/,'LINEPay').split(' ')
       dispatch({type:'claim',ref:b.ref,amount:b.amount,method:method==='LINEPay'?'LINE Pay':method,memo:other.join(' ')})
       return b.kind+' '+cash(b.amount)+' 已送出，待核銷。可輸入「我的申請」查看狀態。'
     }
@@ -935,6 +954,9 @@ function tableDay(){
   }
   function quick(s,user,admin,text=''){
     const v=view(s,user,admin),out=[]
+    const billText=text.trim().normalize('NFKC').replace(/\s+/g,' ').replace(/[？?！!。]+$/,'')
+    const billMatch=billText.match(/^(付款|申請核銷|已付款|我已付款)(?: #?(\S+))?(?: .+)?$/)
+    const availableBill=billMatch?.[1]==='付款'&&billMatch[2]&&lineBill(v.bills,billMatch[2])
     const joined=text.match(/^(?:參加|報名) #?(\d+)/)
     const myEvent=joined&&v.events.find(e=>e.code===joined[1]&&e.people.some(p=>p.mine))
     const choice=text.match(/^選擇人數 (\d+)$/)
@@ -949,12 +971,12 @@ function tableDay(){
       if(!mine.paid&&!mine.waiting)for(let n=0;n<=Math.min(4,myEvent.cap-seats(myEvent)+(mine.extra||0));n++){
         if(n!==(mine.extra||0))out.push([n?'改為同行 +'+n:'改為僅本人','同行 '+myEvent.code+' +'+n])
       }
-    }else if(/^付款 [A-Fa-f0-9]{8}$/.test(text)){
-      const number=text.split(' ')[1]
+    }else if(availableBill){
+      const number=ref(availableBill.ref)
       const usual=v.usualMethod
       for(const method of [...payMethods].sort((a,b)=>(b===usual)-(a===usual)))out.push([(method===usual?'常用 · ':'已付 · ')+method,'申請核銷 '+number+' '+method])
-    }else if(/帳單|費用|多少|賬單|帳款|應付金額/.test(text)||/^(付款|申請核銷|已付款|我已付款)$/.test(text)){
-      for(const b of v.bills.filter(b=>!b.paid&&!b.waiting).slice(0,7))out.push(['申請 '+(b.code?'#'+b.code:'餐費 '+ref(b.ref).slice(0,4))+' '+cash(b.amount),'付款 '+ref(b.ref)])
+    }else if(/帳單|費用|多少|賬單|帳款|應付金額/.test(text)||billMatch){
+      for(const b of lineBillChoices(v.bills).slice(0,7))out.push(['申請 '+(b.code?'#'+b.code:'餐費 '+ref(b.ref).slice(0,4))+' '+cash(b.amount),'付款 '+ref(b.ref)])
     }else if(!admin){
       const events=sorted(v.events)
       const waits=events.filter(e=>e.waitPosition&&!e.cancelled&&status(e)!=='已結束')

@@ -88,7 +88,7 @@ async function rehearsal(t){
   const {invite}=(await owner.club({type:'load'})).data
   const load=async b=>{const r=await b.club({type:'load'});assert.equal(r.status,200);return r.data}
   const event=async(title,offset)=>{const r=await owner.club({type:'save',event:{title,date:C.plus(C.day(),offset),start:'19:00',end:'22:00',cap:8,fee:10000,art:0,note:''}});assert.equal(r.status,200);return r.data.result}
-  return {env,owner,browser,line,dm,load,event,invite,pushes,DB}
+  return {env,owner,browser,line,dm,load,event,invite,pushes,DB,replies}
 }
 
 site('formal LINE hosted rehearsal: two member identities, shared private commands, manual claims and one opt-in unpaid reminder',async t=>{
@@ -233,4 +233,36 @@ site('returning member LINE journey: explicit party total, useful unpaid recover
   assert.match(await dm('old','撤回申請'),/我的申請[\s\S]*#page=5/)
   assert.equal((await load(old)).bills.find(b=>b.ref===bill.ref).waiting,true)
   assert.match(await dm('old','網站'),/https:\/\/line-rehearsal\.example\//)
+})
+
+site('LINE stale bill code recovers current unpaid selections without stale method actions',async t=>{
+  const {owner,browser,line,dm,load,event,invite,replies}=await rehearsal(t)
+  const old=browser(),fresh=browser(),first=await event('合成舊帳單',3),second=await event('合成目前帳單',4),third=await event('其他會員帳單',5)
+  await line(old,'old',{invite});await line(fresh,'fresh',{invite})
+  await old.club({type:'join',code:first,extra:0});await old.club({type:'join',code:second,extra:1});await fresh.club({type:'join',code:third})
+  let oldView=await load(old)
+  const a=oldView.bills.find(b=>b.code===first),b=oldView.bills.find(b=>b.code===second),other=(await load(fresh)).bills[0]
+  const options=()=>replies.at(-1).messages[0].quickReply.items.map(x=>x.action)
+  const current=C.ref(b.ref),former=C.ref(a.ref)
+  assert.match(await dm('old','付款 '+former),/已付款再選擇/)
+  assert.ok(options().some(x=>x.data==='申請核銷 '+former+' 現金'))
+  assert.match(await dm('old','申請核銷 '+former+' 現金'),/待核銷/)
+  for(const wrong of [former,'00000000',C.ref(other.ref)]){
+    const result=await dm('old','付款 '+wrong)
+    assert.match(result,/重新選擇自己的待付款帳單/)
+    assert.match(result,new RegExp(current))
+    assert.match(result,/#page=5/)
+    assert.doesNotMatch(result,/其他會員帳單/)
+    assert.ok(options().some(x=>x.data==='付款 '+current))
+    assert.ok(options().every(x=>!x.data.startsWith('申請核銷 ')))
+  }
+  const retry=await dm('old','申請核銷 '+former+' 現金')
+  assert.match(retry,/已送審/)
+  assert.equal((await load(owner)).claims.length,1)
+  assert.match(await dm('old','申請核銷 '+current+' 現金'),/待核銷/)
+  const none=await dm('old','付款 '+current)
+  assert.match(none,/目前沒有可在 LINE 申請核銷的帳單/)
+  assert.match(none,/#page=5/)
+  assert.ok(options().every(x=>!x.data.startsWith('申請核銷 ')&&!x.data.startsWith('付款 ')))
+  assert.equal((await load(old)).bills.every(b=>b.waiting&&!b.paid),true)
 })
