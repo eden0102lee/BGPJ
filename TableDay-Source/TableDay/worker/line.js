@@ -66,9 +66,11 @@ async function handleLine(evt,env){
       if(!display&&!access.known)answer='請先加官方帳號好友並同意提供 LINE 名稱，再傳送一次邀請指令。'
     }else answer='這是信義桌遊小屋的私訊助手。請向屋主取得「加入」邀請指令，私訊傳送一次即可。'
   }
+  // Hosted Workers parse receipt PDFs in the browser; self-hosted Node still imports private LINE attachments.
+  const receiptHelp=env.PDF_ON_WEB?'請登入網站的「外送分帳」匯入 5 MB 以內的 Uber Eats PDF 電子明細（LINE 私訊不支援直接匯入）。'+(env.WEB_RECEIPT_URL?'\n'+env.WEB_RECEIPT_URL:''):undefined
   if(msg.type==='file'&&!answer){
-    if(!/\.pdf$/i.test(msg.fileName||'')||msg.fileSize>5242880)answer='請上傳 5 MB 以內的 Uber Eats PDF 電子明細。'
-    else if(env.PDF_ON_WEB)answer='請到網站的「外送分帳」匯入這份 PDF，核對後就能分給朋友。'
+    if(env.PDF_ON_WEB)answer='這份附件未入帳。'+receiptHelp+'\n確認明細後即可分給朋友。'
+    else if(!/\.pdf$/i.test(msg.fileName||'')||msg.fileSize>5242880)answer='請上傳 5 MB 以內的 Uber Eats PDF 電子明細。'
     else{
       const response=await (env.lineFetch||fetch)('https://api-data.line.me/v2/bot/message/'+encodeURIComponent(msg.id)+'/content',{headers:{Authorization:'Bearer '+env.LINE_CHANNEL_ACCESS_TOKEN}})
       if(!response.ok)throw Error('LINE 附件下載失敗。')
@@ -90,7 +92,7 @@ async function handleLine(evt,env){
       }else if(!out&&/^分帳(?:\s|$)/.test(command)){
         const d=command.split(/\s+/)[1]||D.day()
         out=s.orders.filter(o=>o.date===d&&(host||o.creator===D.actor(s,user)?.id)).map(D.bill).join('\n\n')||'這天尚無外送單。'
-      }else if(!out){out=D.bot(s,command,user,'',host);done=true}
+      }else if(!out){out=D.bot(s,command,user,'',host,receiptHelp);done=true}
     }catch(e){out=e.message}
     if(host||D.actor(s,user))buttons=D.quick(s,user,host,command)
     s.seen.push(fingerprint);s.seen=s.seen.slice(-800)
