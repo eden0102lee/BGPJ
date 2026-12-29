@@ -271,7 +271,7 @@ site('LINE ambiguous count and malformed time arguments fail before signup, whil
   const {browser,line,dm,load,event,invite}=await rehearsal(t),old=browser()
   await line(old,'old',{invite})
   const code=await event('合成語法檢查',3)
-  for(const tail of ['3.5人','三人','2位','1e1','3','0人','3人 +1','3人+1','3人,4人','3人 4人','+2 3人','3人 三位','19:00-21:00','3人 19:00–21:00','19:10','3人 19:15 21:50']){
+  for(const tail of ['3.5人','三人','2位','1e1','3','0人','3人 +1','3人+1','3人,4人','3人、4人','3人 / 4人','3人／4人','３人；４人','+2 / +3','3人 | 4人','3人 & 三位','3人 4人','+2 3人','3人 三位','19:00-21:00','3人 19:00–21:00','19:10','3人 19:15 21:50']){
     const result=await dm('old','參加 '+code+' '+tail)
     assert.match(result,/請明確指定|請輸入兩個到離時間|10 分鐘/,tail)
     const current=await load(old)
@@ -288,7 +288,10 @@ site('LINE ambiguous count and malformed time arguments fail before signup, whil
     [6,'帶桌遊，3號桌',1,'','','帶桌遊,3號桌'],
     [7,'3人 19:00 21:00 備註 2位稍晚',3,'19:00','21:00','備註 2位稍晚'],
     [8,'3人 - 21:00',3,'','21:00',''],
-    [9,'3人 19:10 -',3,'19:10','','']
+    [9,'3人 19:10 -',3,'19:10','',''],
+    [10,'3人 / 4號桌',3,'','','/ 4號桌'],
+    [11,'3人 備註 3人、4人僅為桌遊名稱',3,'','','備註 3人、4人僅為桌遊名稱'],
+    [12,'3人 19:00 21:00 備註 外帶、飲料/點心',3,'19:00','21:00','備註 外帶、飲料/點心']
   ]){
     const e=await event('合成合法語法 '+i,4+i)
     assert.match(await dm('old','參加 '+e+' '+tail),new RegExp('應付 \\$'+total*100),tail)
