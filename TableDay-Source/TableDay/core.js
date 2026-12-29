@@ -24,7 +24,9 @@ function tableDay(){
   const ends=e=>(overnight(e)?plus(e.date,1):e.date)+' '+e.end
   // Events using the venue on a day, including one that began the evening before.
   const during=(list,d)=>list.filter(e=>e.date===d||e.date<d&&ends(e)>d+' 00:00')
-  const span=(e,sep='–',d=e.date)=>(e.date<d?'前日 ':'')+e.start+sep+(overnight(e)&&e.date===d?'隔日 ':'')+e.end
+  // Midnight close is stored as 00:00; show it as 24:00 on the start day, not as 隔日 00:00.
+  const closeText=t=>t==='00:00'?'24:00':t
+  const span=(e,sep='–',d=e.date)=>(e.date<d?'前日 ':'')+e.start+sep+(overnight(e)&&e.date===d&&e.end!=='00:00'?'隔日 ':'')+(e.date===d?closeText(e.end):e.end)
   const status=e=>e.cancelled?'已取消':ends(e)<=day()+' '+clock()?'已結束':seats(e)>=e.cap?'已額滿':e.closed?'已截止':'報名中'
   const sorted=list=>[...list].sort((a,b)=>(a.date+a.start).localeCompare(b.date+b.start))
   const names=['小宇','阿哲','米米','小安','可可','祐廷','小花','阿傑','大頭','阿布','欣怡','小杰']
@@ -775,7 +777,7 @@ function tableDay(){
     if(cmd==='取消'||cmd==='-1')return dispatch({type:'leave',code:n})
     if(text==='我的活動'||text==='我的報名')return list.filter(e=>e.people.some(p=>p.user===user)).map(e=>{
       const p=e.people.find(x=>x.user===user)
-      return info(e)+'\n本人與同行共 '+party(p)+' 人，預計 '+(p.arrival||e.start)+' – '+((p.departure||e.end)==='00:00'||overnight(e)&&(p.departure||e.end)<e.start?'隔日 ':'')+(p.departure||e.end)+(p.memo?' · '+p.memo:'')
+      return info(e)+'\n本人與同行共 '+party(p)+' 人，預計 '+(p.arrival||e.start)+' – '+((p.departure||e.end)==='00:00'?'24:00':(overnight(e)&&(p.departure||e.end)<e.start?'隔日 ':'')+(p.departure||e.end))+(p.memo?' · '+p.memo:'')
     }).join('\n\n')||'還沒有報名的活動。'
     if(/^(我的|查|看|查看)?(費用|帳單|賬單|帳款|應付金額)$/.test(text)||/^(我)?(還)?(欠|要付|要繳|要給|需付)多少(錢|元)?$/.test(text)){
       const open=v.bills.filter(b=>!b.paid),total=arr=>cash(arr.reduce((a,b)=>a+b.amount,0))

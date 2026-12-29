@@ -886,7 +886,10 @@ test('events can run past midnight',()=>{
  assert.deepEqual(c.during(s.events,next).map(x=>x.start).sort(),['02:00','19:00'])
  assert.match(c.bot(s,'時段 '+next,'a'),/前日 19:00–02:00/)
  // Midnight itself leaves the next day free.
- const m=c.plus(d,8);save({date:m,start:'19:00',end:'00:00'})
+ const m=c.plus(d,8); save({date:m,start:'19:00',end:'00:00'})
+ assert.equal(c.span(s.events.find(x=>x.date===m)),'19:00–24:00')
+ assert.match(c.info(s.events.find(x=>x.date===m)),/19:00–24:00/)
+ assert.doesNotMatch(c.info(s.events.find(x=>x.date===m)),/隔日 00:00/)
  assert.equal(c.during(s.events,c.plus(m,1)).length,0);save({date:c.plus(m,1),start:'00:00',end:'03:00'})
  // Arrival and departure may fall on either day.
  const go=(arrival,departure)=>c.join({...e,people:[],waitlist:[]},'小晴','u',false,{arrival,departure})
@@ -916,4 +919,6 @@ test('24:00 closes the day and is stored as midnight',()=>{
  c.register(s,'sim-9','小測','sim')
  c.bot(s,'開團 '+c.plus(d,6)+' 19:00 24:00 6 100 午夜團','sim-9')
  assert.equal(s.proposals[0].event.end,'00:00')
+ assert.equal(c.span({date:d,start:'00:00',end:'00:00'}),'00:00–24:00')
+ assert.equal(c.span({date:d,start:'19:00',end:'02:00'}),'19:00–隔日 02:00')
 })

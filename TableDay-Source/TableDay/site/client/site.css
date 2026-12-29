@@ -85,10 +85,10 @@ dd{margin:0;text-align:right;font-weight:600;overflow-wrap:anywhere}
 @media(max-width:785px){
  .officeshell{display:block}
  .officenav{position:sticky;z-index:20;height:auto;border-right:0;border-bottom:1px solid var(--line);padding:10px 14px 8px;display:grid;grid-template-columns:1fr auto;gap:8px;align-items:center}
- .officenav nav{grid-column:1/-1;grid-row:2;flex-direction:row;overflow-x:auto;justify-content:flex-start;gap:4px}
- .officenav nav button{min-height:40px;padding:0 12px;flex:none}.officenav nav svg{display:none}.officenav sup{margin-left:0;position:static}
+ .officenav nav{grid-column:1/-1;grid-row:2;flex-direction:row;flex-wrap:wrap;overflow-x:visible;justify-content:flex-start;gap:4px}
+ .officenav nav button{min-height:40px;padding:0 10px;flex:none}.officenav nav svg{display:none}.officenav sup{margin-left:0;position:static}
  .backlink{margin:0}.officeshell>main{padding:20px 16px 50px}.office .panel,.office .panel.flush{padding-inline:16px}
- .officenav nav{scrollbar-width:none}.office thead{display:none}
+ .office thead{display:none}
  .office tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px 14px;padding:14px 0;border-top:1px solid #e9eeea}.office tr:first-child{border-top:0}
  .office td{border:0;padding:0;width:auto;min-width:0;white-space:normal}.office td:first-child,.office .grow{grid-column:1/-1}
  .office td:not(:first-child):not([data-label=""]):before{content:attr(data-label);display:block;font-size:.8rem;color:var(--muted);font-weight:500}
