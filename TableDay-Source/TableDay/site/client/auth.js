@@ -38,6 +38,7 @@ async function hostedRequest(a){
   }
 }
 async function enter(){
+  hookHostedPay()
   live=await post('club',{type:'load'})
   // Cleared only once signed in: a visitor who is not still needs the invitation to register.
   invite='';resetToken=''
@@ -48,6 +49,7 @@ async function enter(){
   if(siteNotice){notice(siteNotice);siteNotice=''}
 }
 async function hostedStart(){
+  hookHostedPay()
   resetToken=hash.get('reset')||'';siteNotice=hash.get('notice')||''
   // Links carry one-time secrets, so keep them out of the address bar and history.
   if(location.hash)history.replaceState(null,'','/')
@@ -90,8 +92,66 @@ async function exportMonth(){
   const cell=x=>'"'+String(x).replace(/^[=+@\-\t]/,a=>"'"+a).replaceAll('"','""')+'"'
   download('付款紀錄_'+month+'.csv','\ufeff'+[['日期','類別','項目','姓名','人數','金額','狀態'],...rows.map(r=>[r.date,r.kind,r.title,r.name,r.count,r.amount/100,r.state])].map(r=>r.map(cell).join(',')).join('\r\n'),'text/csv;charset=utf-8')
 }
+const payPicked=new Set()
+const payableBill=b=>b&&!b.paid&&!b.waiting&&!b.needsReview&&b.amount>0
+function hookHostedPay(){
+  if(hookHostedPay.done||typeof render!=='function')return
+  hookHostedPay.done=true
+  const base=render
+  render=function(){base();paintHostedPay()}
+}
+function paintHostedPay(){
+  if(!HOSTED||!db||db.admin||page!==5)return
+  const list=root.querySelector('.elist')
+  if(!list)return
+  const cards=[...list.querySelectorAll('.mybill')]
+  cards.forEach((card,i)=>{
+    const bill=db.bills[i]
+    if(!payableBill(bill)||card.querySelector('[data-paypick]'))return
+    const box=document.createElement('label')
+    box.className='check paypick'
+    box.innerHTML=`<input type="checkbox" data-paypick value="${h(bill.ref)}" ${payPicked.has(bill.ref)?'checked':''}><span>選取以查看付款指示</span>`
+    card.prepend(box)
+  })
+  for(const ref of [...payPicked])if(!db.bills.some(b=>b.ref===ref&&payableBill(b)))payPicked.delete(ref)
+  if(list.querySelector('[data-paybar]'))return
+  const due=db.bills.filter(payableBill)
+  if(!due.length)return
+  const bar=document.createElement('section')
+  bar.className='panel'
+  bar.dataset.paybar='1'
+  bar.innerHTML=`<div class="split"><div><h3>付款指示</h3><p class="hint">先勾選本人待付帳款。入場費與餐費會分開列示，不會合併成一筆付款。</p></div>${btn('payGuide','查看付款指示','wallet','primary')}</div>`
+  list.prepend(bar)
+}
+async function showPayGuide(){
+  const refs=[...payPicked]
+  if(!refs.length)throw Error('請先勾選要付款的帳款。')
+  const {groups}=await post('pay',{type:'preview',refs})
+  const block=g=>`<section class="panel payguide"><div class="split"><h3>${h(g.label)}</h3><strong>${cash(g.total)}</strong></div>
+    ${g.rows.map(r=>`<div class="lineitem"><span>${h(r.title)}<small>${h(r.date)} · ${h(r.kind)}${r.count>1?' · '+r.count+' 人':''} · #${C.ref(r.ref)}</small></span><span>${cash(r.amount)}</span></div>`).join('')}
+    <p class="split"><b>本用途合計</b>${btn('copyPay:'+g.purpose,'複製金額','copy','outline small')}</p>
+    ${g.guide.enabled?`<p>付款方式 · ${h(g.guide.method)}</p><pre class="paytext">${h(g.guide.instructions)}</pre>${btn('copyGuide:'+g.purpose,'複製付款指示','copy','outline small')}`:'<p class="hint">目前沒有可用的付款指示，請詢問屋主。</p>'}</section>`
+  show('付款指示',`${groups.map(block).join('')}<p class="hint">查看或複製不會變更帳款。付款後請用原本的「我已付款，申請核銷」，由屋主確認實收。</p>
+    <textarea id="paycopy" class="sr" readonly></textarea>`)
+  layer.querySelectorAll('[data-copy-amount]').forEach(el=>el.remove())
+  groups.forEach(g=>{
+    const hold=document.createElement('textarea')
+    hold.hidden=true;hold.dataset.copyAmount=g.purpose;hold.value=String(g.total/100)
+    hold.dataset.copyGuide=g.guide.enabled?g.guide.method+'\n'+g.guide.instructions:''
+    layer.querySelector('.modalbody').append(hold)
+  })
+}
 async function hostedAction(key,id){
   switch(key){
+  case 'payGuide':await showPayGuide();return true
+  case 'copyPay':
+  case 'copyGuide':{
+    const hold=layer.querySelector(`[data-copy-amount="${id}"]`)
+    const text=key==='copyPay'?hold?.value:hold?.dataset.copyGuide
+    if(!text)throw Error('目前沒有可複製的內容。')
+    try{await navigator.clipboard.writeText(text);notice('已複製。')}catch{$('#paycopy').value=text;$('#paycopy').classList.remove('sr');$('#paycopy').select();notice('請手動複製選取的文字。')}
+    return true
+  }
   case 'history':await historyBox(id);return true
   case 'export':await exportMonth();return true
   case 'lineSignIn':await goLine(false);return true
@@ -130,5 +190,10 @@ async function hostedSubmit(id,v){
   try{await steps[id]()}finally{if(busy?.isConnected){busy.disabled=false;busy.textContent=label}}
   return true
 }
+document.addEventListener('change',ev=>{
+  const box=ev.target.closest?.('[data-paypick]')
+  if(!box)return
+  box.checked?payPicked.add(box.value):payPicked.delete(box.value)
+})
 // An invitation or login link opened in a tab that already shows the site only changes the hash.
 window.addEventListener('hashchange',()=>{if(location.hash)location.reload()})
