@@ -2,7 +2,7 @@
 
 ## 正式版網站（v3.0.0）
 
-含會員帳號、共用資料庫與後台，可部署在 Cloudflare 免費方案。步驟見 [site/README.md](site/README.md)，本機預覽執行 `npm run site`（需要 Node.js 24）。以下章節說明單機版、LINE 測試工具與舊有的 Node 伺服器。
+含會員帳號、共用資料庫與後台，可部署在 Cloudflare 免費方案。步驟見 [site/README.md](site/README.md)，本機預覽執行 `npm run site`（需要 Node.js 24）。以下章節說明單機版、LINE 測試工具與舊有的 Node 伺服器。 正式版 LINE Login 與 Messaging API 不需 LIFF，請先參閱 [正式版 LINE 會員與私訊驗收手冊](site/LINE-ACCEPTANCE.md)，不要誤用下方舊 Node／LIFF 單人連線工具。
 
 ## 用自己的 LINE 官方帳號試跑
 
