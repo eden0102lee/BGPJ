@@ -83,8 +83,9 @@ main{padding-top:30px}
 aside{gap:20px}
 .panel,.event,.empty,.metrics{background:#fff;border:1px solid var(--line);box-shadow:var(--shadow);border-radius:19px}
 .panel{min-width:0;padding:24px}
-.event{display:flex;align-items:stretch;gap:22px;padding:17px;position:relative;cursor:pointer;transition:box-shadow .18s,border-color .18s}
-.event:hover{border-color:#b5d2bd;box-shadow:0 5px 15px #30634b0a}
+.event{display:flex;align-items:stretch;gap:22px;padding:17px;position:relative;transition:box-shadow .18s,border-color .18s}
+.event[data-act]{cursor:pointer}
+.event[data-act]:hover{border-color:#b5d2bd;box-shadow:0 5px 15px #30634b0a}
 .cover{flex:0 0 23%;position:relative;min-height:139px;max-width:180px;border-radius:13px;overflow:hidden}
 .art{display:block;width:100%;height:100%;object-fit:cover}
 .cover>.art{position:absolute;inset:0}
