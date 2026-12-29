@@ -53,3 +53,9 @@ CREATE TABLE IF NOT EXISTS tokens(hash TEXT PRIMARY KEY,member_id TEXT NOT NULL,
 CREATE TABLE IF NOT EXISTS throttle(key TEXT PRIMARY KEY,count INTEGER NOT NULL,until INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY AUTOINCREMENT,at INTEGER NOT NULL,actor_id TEXT NOT NULL,actor_name TEXT NOT NULL,action TEXT NOT NULL,target TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS audit_at ON audit(at);
+-- 付款指示與帳本分開存放，不進入備份、一般載入或靜態頁。預設停用，還原後須重新確認目的地。
+CREATE TABLE IF NOT EXISTS pay_guides(purpose TEXT PRIMARY KEY CHECK(purpose IN ('entry','food')),
+  method TEXT NOT NULL DEFAULT '',instructions TEXT NOT NULL DEFAULT '',
+  enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0,1)),
+  confirmed INTEGER NOT NULL DEFAULT 0 CHECK(confirmed IN (0,1)),
+  version INTEGER NOT NULL DEFAULT 1,updated INTEGER NOT NULL);

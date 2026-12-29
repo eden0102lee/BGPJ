@@ -5,7 +5,7 @@ const h=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt
 const btn=(act,label,style='outline small',extra='')=>`<button type="button" class="btn ${style}" data-act="${act}" ${extra}>${label}</button>`
 const empty=t=>`<p class="void">${t}</p>`
 const sections=[['home','總覽','grid'],['members','會員','users'],['events','活動','calendar'],['money','帳款','wallet'],['audit','操作紀錄','list'],['system','系統','filter']]
-let db,sys,tab='home',find={members:'',events:'',audit:''},eventFilter='upcoming',log=null,saved=null,busy=false,timer,opener
+let db,sys,tab='home',find={members:'',events:'',audit:''},eventFilter='upcoming',log=null,saved=null,guides=null,busy=false,timer,opener
 const sum=(rows,key='amount')=>rows.reduce((n,r)=>n+r[key],0)
 const claims=()=>db.claims.filter(c=>c.state==='pending')
 const proposals=()=>db.proposals.filter(p=>p.state==='pending')
@@ -89,8 +89,16 @@ const pages={
     <section class="panel"><h2>備份與還原</h2><p>備份包含會員、活動、帳款與外送資料，不含密碼。網站每月自動備份一次，保留約 13 個月。下載的檔案請妥善保存。</p>${savedBackups()}<div class="inline">${btn('backup','下載目前資料','primary')}<label class="btn outline">從檔案還原<input class="sr" type="file" id="restore" accept=".json,application/json"></label></div><p class="hint">可匯入本站備份，或舊版伺服器的 club.json。會員需使用啟用連結設定帳號。</p></section>
     <section class="panel"><h2>帳目封存</h2><p>三個月前且已結清的活動與外送單會自動封存，讓網站維持速度。未繳款項不會封存，月報不受影響。目前已封存 ${s.archived} 筆。</p>${db.closedMonths.length?`<div class="inline"><select id="closedMonth" aria-label="已封存的月份">${db.closedMonths.map(m=>`<option>${m}</option>`).join('')}</select>${btn('reopen','重新開啟 7 天','outline')}</div><p class="hint">需要更正舊帳時，可暫時重新開啟該月份。</p>`:''}</section>
     <section class="panel"><h2>LINE</h2><dl><div><dt>會員登入</dt><dd>${state(s.lineLogin,'已設定','未設定')}</dd></div><div><dt>私訊助手</dt><dd>${state(s.lineChat,'已設定','未設定')}</dd></div><div><dt>屋主私訊審核</dt><dd>${state(s.lineOwner,'已指定','未指定')}</dd></div></dl><p class="hint">Callback URL</p><code>${h(s.callback)}</code><p class="hint">Webhook URL</p><code>${h(s.webhook)}</code></section>
-    <section class="panel"><h2>邀請連結</h2><p>持有連結的人都能註冊。若連結外流，請更換，已加入的會員不受影響。</p><div class="inline">${btn('invite','查看連結','outline')}${btn('rotate','更換連結','outline')}</div></section></div>`
+    <section class="panel"><h2>邀請連結</h2><p>持有連結的人都能註冊。若連結外流，請更換，已加入的會員不受影響。</p><div class="inline">${btn('invite','查看連結','outline')}${btn('rotate','更換連結','outline')}</div></section>
+    <section class="panel"><h2>收款指示</h2><p>入場費與外送代收分開設定。預設停用，不會出現在備份或一般會員資料。修改目的地或啟用時須重新輸入屋主密碼。</p>${payGuidePanel()}</section></div>`
   }
+}
+function payGuidePanel(){
+  if(!guides)return '<p class="hint">正在讀取收款指示…</p>'
+  return guides.map(g=>`<div class="payguide"><div class="split"><b>${h(g.label)}</b><span class="tag ${g.enabled?'open':''}">${g.enabled?'已啟用':'停用'}</span></div>
+    <p class="hint">${g.method?h(g.method):'尚未選擇付款方式'} · 版本 ${g.version}${!g.confirmed&&g.instructions?' · 需重新確認目的地':''}</p>
+    ${g.instructions?`<pre class="paytext">${h(g.instructions)}</pre>`:'<p class="hint">尚未填寫指示。</p>'}
+    <div class="inline">${btn('editPay:'+g.purpose,'設定','outline small')}${g.enabled?btn('disablePay:'+g.purpose,'停用','outline small'):btn('enablePay:'+g.purpose,'啟用','primary small')}</div></div>`).join('')
 }
 function savedBackups(){
   if(!saved)return '<p class="hint">正在讀取自動備份…</p>'
@@ -110,7 +118,7 @@ async function openTab(id){
   if(tab==='audit')log=null
   render();scrollTo(0,0)
   if(tab==='audit')await loadAudit()
-  if(tab==='system'){saved=await post('admin',{type:'savedBackups'});if(tab==='system')render()}
+  if(tab==='system'){[saved,guides]=await Promise.all([post('admin',{type:'savedBackups'}),post('admin',{type:'payGuides'}).then(r=>r.guides)]);if(tab==='system')render()}
 }
 async function loadAudit(more=false){
   const q=find.audit,next=await post('admin',{type:'audit',q,...(more?{before:log.rows.at(-1).id}:{})})
@@ -163,7 +171,38 @@ const actions={
   reject(id){editing=id;const c=db.claims.find(x=>x.id===id);show('退回申請',`<form id="reject"><p>${h(c.name)} · ${h(c.title)} · ${cash(c.amount)}</p><label class="field"><span>退回原因</span><textarea name="reason" rows="3" maxlength="150" required autofocus></textarea></label><button class="btn primary wide">退回</button></form>`)},
   async reopen(){const month=$('#closedMonth').value;if(confirm('重新開啟 '+month+' 的帳目 7 天？')){await post('admin',{type:'reopen',month});await refresh();notice('已重新開啟 '+month+'。')}},
   async savedBackup(month){save('揪一桌自動備份_'+month+'.json',await post('admin',{type:'savedBackup',month}));notice('備份已下載。')},
-  async backup(){save('揪一桌備份_'+C.day()+'.json',await post('admin',{type:'backup'}));await load();notice('備份已下載。')}
+  async backup(){save('揪一桌備份_'+C.day()+'.json',await post('admin',{type:'backup'}));await load();notice('備份已下載。')},
+  editPay(purpose){
+    const g=guides.find(x=>x.purpose===purpose)
+    editing=purpose
+    show('設定'+h(g.label)+'收款指示',`<form id="savePayGuide" class="stack-form">
+      <label class="field"><span>付款方式</span><select name="method" required><option value="">請選擇</option>${['現金','轉帳','LINE Pay','其他'].map(m=>`<option ${m===g.method?'selected':''}>${m}</option>`).join('')}</select></label>
+      <label class="field"><span>純文字指示</span><textarea name="instructions" rows="5" maxlength="400" required>${h(g.instructions)}</textarea></label>
+      <p class="hint">請勿填寫登入密碼、完整卡號或外部連結。目前不支援 QR。</p>
+      <label class="field"><span>屋主密碼</span><input type="password" name="password" required maxlength="128" autocomplete="current-password"></label>
+      <label class="check"><input type="checkbox" name="confirm" required><span>我已確認這是正確的收款目的地</span></label>
+      <input type="hidden" name="enabled" value="${g.enabled?'1':'0'}">
+      <button class="btn primary wide">儲存設定</button></form>`)
+  },
+  async enablePay(purpose){
+    const g=guides.find(x=>x.purpose===purpose)
+    if(!g.method||!g.instructions)throw Error('請先儲存付款方式與指示。')
+    if(!g.confirmed)throw Error('請先重新確認收款目的地。')
+    editing=purpose
+    show('啟用'+h(g.label)+'收款指示',`<form id="togglePayGuide" class="stack-form"><p>啟用後，會員可在「我的帳單」看到這段指示。請再次確認目的地。</p>
+      <pre class="paytext">${h(g.method)}\n${h(g.instructions)}</pre>
+      <label class="field"><span>屋主密碼</span><input type="password" name="password" required maxlength="128" autocomplete="current-password" autofocus></label>
+      <label class="check"><input type="checkbox" name="confirm" required><span>我確認啟用這組收款指示</span></label>
+      <input type="hidden" name="enabled" value="1">
+      <button class="btn primary wide">啟用</button></form>`)
+  },
+  async disablePay(purpose){
+    const g=guides.find(x=>x.purpose===purpose)
+    if(!confirm('停用「'+g.label+'」的收款指示？會員將改為詢問屋主。'))return
+    await post('admin',{type:'savePayGuide',purpose,version:g.version,enabled:false,confirm:true})
+    guides=(await post('admin',{type:'payGuides'})).guides
+    await load();render();notice('已停用。')
+  }
 }
 const forms={
   async addMember(v){const {url}=await post('admin',{type:'addMember',name:v.name});await refresh();activation(v.name,url)},
@@ -178,7 +217,23 @@ const forms={
     if(v.confirm.trim()!=='還原')throw Error('請輸入「還原」兩個字。')
     save('揪一桌還原前備份_'+C.day()+'.json',await post('admin',{type:'backup'}))
     const r=await post('admin',{type:'restore',backup:pendingBackup})
-    pendingBackup=null;await refresh();close();notice('已還原 '+r.members+' 位會員、'+r.events+' 場活動、'+r.orders+' 筆外送單。')
+    pendingBackup=null;guides=null;await refresh()
+    if(tab==='system'){guides=(await post('admin',{type:'payGuides'})).guides;render()}
+    close();notice('已還原 '+r.members+' 位會員、'+r.events+' 場活動、'+r.orders+' 筆外送單。收款指示已停用，請重新確認目的地。')
+  },
+  async savePayGuide(v){
+    const g=guides.find(x=>x.purpose===editing)
+    if(!v.confirm)throw Error('請確認這次變更。')
+    await post('admin',{type:'savePayGuide',purpose:editing,version:g.version,method:v.method,instructions:v.instructions,enabled:v.enabled==='1',confirm:true,proof:await proofFor(db.account.username,v.password)})
+    guides=(await post('admin',{type:'payGuides'})).guides
+    await load();close();render();notice('已儲存收款指示。')
+  },
+  async togglePayGuide(v){
+    const g=guides.find(x=>x.purpose===editing)
+    if(!v.confirm)throw Error('請確認這次變更。')
+    await post('admin',{type:'savePayGuide',purpose:editing,version:g.version,enabled:true,confirm:true,proof:await proofFor(db.account.username,v.password)})
+    guides=(await post('admin',{type:'payGuides'})).guides
+    await load();close();render();notice('已啟用。')
   }
 }
 async function guard(fn){if(busy)return;busy=true;document.body.classList.add('busy');try{await fn()}catch(e){problem(e)}finally{busy=false;document.body.classList.remove('busy')}}
@@ -211,7 +266,7 @@ document.addEventListener('change',ev=>{
     const file=el.files[0];el.value=''
     if(file.size>14e6)throw Error('檔案太大，無法匯入。')
     try{pendingBackup=JSON.parse(await file.text())}catch{throw Error('這不是有效的備份檔。')}
-    show('還原備份',`<form id="restoreForm"><p>將以 <b>${h(file.name)}</b> 取代目前全部的會員、活動與帳款。還原前會先自動下載一份目前的備份。</p><label class="field"><span>輸入「還原」以確認</span><input name="confirm" required autofocus autocomplete="off"></label><button class="btn primary wide">取代目前資料</button></form>`)
+    show('還原備份',`<form id="restoreForm"><p>將以 <b>${h(file.name)}</b> 取代目前全部的會員、活動與帳款。還原前會先自動下載一份目前的備份。還原後收款指示會停用，需重新確認目的地。</p><label class="field"><span>輸入「還原」以確認</span><input name="confirm" required autofocus autocomplete="off"></label><button class="btn primary wide">取代目前資料</button></form>`)
   })
 })
 document.addEventListener('keydown',ev=>{

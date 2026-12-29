@@ -397,13 +397,17 @@ async function admin(req,env,a){
     await auditRow(env,{...OWNER,action:'下載自動備份',target:a.month}).run()
     return new Response(text,{headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}})
   }
+  case 'payGuides':
+  case 'savePayGuide':
+    return adminPay(req,env,a,me)
   case 'restore':{
     const next=readBackup(a.backup)
+    await ensurePayGuides(env)
     const value=await txn(env,s=>{
       const keep={invite:s.invite,seen:s.seen,archivedBefore:''}
       for(const k of Object.keys(s))delete s[k]
       Object.assign(s,D.fresh(),structuredClone(next),keep)
-      return {statements:ARCHIVED.map(t=>env.DB.prepare('UPDATE '+t+' SET archived=0 WHERE archived=1')),value:{members:s.members.length,events:s.events.length,orders:s.orders.length},audit:log('還原備份',s.members.length+' 位會員 · '+s.events.length+' 場活動')}
+      return {statements:[...ARCHIVED.map(t=>env.DB.prepare('UPDATE '+t+' SET archived=0 WHERE archived=1')),...disablePayGuideStatements(env)],value:{members:s.members.length,events:s.events.length,orders:s.orders.length},audit:[...log('還原備份',s.members.length+' 位會員 · '+s.events.length+' 場活動'),{...OWNER,action:'關閉收款指示',target:'入場費 · 外送代收 · 還原後停用'}]}
     },true)
     return reply(value)
   }
@@ -430,6 +434,7 @@ export default {
       if(!a||typeof a!=='object')refuse('資料格式不正確。')
       if(path==='/api/club')return await club(req,env,a)
       if(path==='/api/admin')return await admin(req,env,a)
+      if(path==='/api/pay')return await memberPay(req,env,a)
       if(path.startsWith('/api/auth/'))return await auth(req,env,path.slice(10),a)
       return reply({},404)
     }catch(e){

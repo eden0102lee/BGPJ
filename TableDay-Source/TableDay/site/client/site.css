@@ -78,6 +78,13 @@ dd{margin:0;text-align:right;font-weight:600;overflow-wrap:anywhere}
 .office code{display:block;background:#f3f6f3;border-radius:8px;padding:9px 11px;font-size:.86rem;overflow-wrap:anywhere}
 .office .panel>.inline{margin-top:14px;flex-wrap:wrap}
 .office .panel .hint{margin-top:12px}
+.payguide{margin-top:14px}
+.payguide+.payguide{margin-top:16px;padding-top:16px;border-top:1px solid var(--line)}
+.paytext{white-space:pre-wrap;overflow-wrap:anywhere;background:#f3f6f3;border-radius:8px;padding:10px 12px;margin:8px 0;font:inherit}
+.paypick{margin-bottom:10px}
+.payguide .lineitem,.lineitem{display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-bottom:1px solid var(--line);margin-left:0}
+.payguide .lineitem small,.lineitem small{display:block;color:var(--muted)}
+.modal .payguide+.hint,.modal .hint{margin-top:12px}
 .office label.btn:focus-within{outline:3px solid #73ca9a;outline-offset:2px}
 .historyhead{margin:20px 0 4px}
 .busy{cursor:progress}
