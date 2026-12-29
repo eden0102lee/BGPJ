@@ -117,11 +117,11 @@ node --test tests/club.test.mjs tests/line.test.mjs
 node scripts/validate-artifact.mjs
 ~~~
 
-也可用 npm test（含 pretest 建置）及 npm run validate。2026-12-29 使用 Node 24.24.0 在隔離副本完成 30/30，產物驗證通過。未提供 TEST_RECEIPT，實際 PDF 條件測試未納入。未測真實 LINE、正式資料、公開網址或手機實機。驗證腳本只檢查產物模組入口等，不代表已上線。 v2.3.0 另於 Node 18.20.8 完成 42/42，並以瀏覽器走過示範流程。
+也可用 npm test（含 pretest 建置）及 npm run validate。2026-12-29 使用 Node 24.24.0 在隔離副本完成 30/30，產物驗證通過。未提供 TEST_RECEIPT，實際 PDF 條件測試未納入。未測真實 LINE、正式資料、公開網址或手機實機。驗證腳本只檢查產物模組入口等，不代表已上線。 v2.3.0 另於 Node 18.20.8 完成 43/43，並以瀏覽器走過示範流程。
 
 - GitHub 儲存庫 https://github.com/eden0102lee/BGPJ 。整合基準為 8327601，沿用遠端的 TableDay-Source/TableDay 目錄、單機 HTML 與排除規則。v2.2.4 包含外送姓名配對記憶與既有會員 LINE 綁定。舊交接 ZIP 為歷史快照，日後以 Git 為準。
 - 從最新 main 建立工作分支。修改來源並執行建置、測試與驗證後，連同 TableDay.html 提交。不要手改建置產物。dist、壓縮檔、金鑰、收據與正式帳本不進版控。
-- docs/index.html 為 v2.2.4 的試用檔，尚不含 v2.3.0 的提醒與多筆核銷，以及 v2.4.0 的許願樹。build 不更新 docs。另行發布時再複製驗證過的離線檔，保留 .nojekyll 並檢查實際頁面。靜態頁面不支援共用帳本與 LINE 登入。
+- docs/index.html 為 v2.4.0 的試用檔。build 不更新 docs。另行發布時再複製驗證過的離線檔，保留 .nojekyll 並檢查實際頁面。靜態頁面不支援共用帳本與 LINE 登入。
 
 ## 8. 建議協作順序與驗收
 

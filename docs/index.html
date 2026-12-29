@@ -192,6 +192,7 @@ select.pay.free{background-color:#f3f4f2;color:#5b6660}
 .panel .wide+.wide,.modal .wide+.wide{margin-top:10px}
 
 .locked{overflow:hidden}
+html{scrollbar-gutter:stable}
 .shade{position:fixed;inset:0;z-index:60;background:#102e245e;display:grid;place-items:center;padding:20px;backdrop-filter:blur(3px)}
 .modal{width:min(100%,540px);background:#fff;box-shadow:0 26px 100px #0f302839;border-radius:23px;max-height:92vh;max-height:92dvh;overflow:hidden;display:flex;flex-direction:column;min-width:0}
 .modalhead{padding:18px 24px 16px;border-bottom:1px solid var(--line)}
@@ -424,6 +425,53 @@ nav{gap:clamp(10px,1.25vw,21px)}
 .balance .priorNet b{font-size:1.3rem;font-variant-numeric:tabular-nums}
 .balance .priorNet b.danger{color:#bb412e}
 .balance .priorMath{font-size:.88rem;color:var(--muted);margin:5px 0 14px;padding-bottom:14px;border-bottom:1px solid #dee7df}
+
+.dues{margin-bottom:20px}
+.dues details{flex:1;min-width:0;margin-right:auto}
+.dues summary b{display:inline}
+.dues .loose{margin-top:14px;font-size:.92rem;color:var(--muted)}
+.dues .lineitem small,.remind .lineitem small,.pick small{display:block}
+.remind{border-left:4px solid var(--green);margin:22px 0}
+.remind .split{gap:10px}
+.remind .lineitem{margin-left:0}
+.pick~.note .moneybig{margin:0}
+.batchbar{margin-bottom:16px}
+.remind .split:last-child{margin-top:14px}
+.pick{display:flex;align-items:center;gap:11px;padding:12px 0;border-bottom:1px solid var(--line)}
+.pick span{flex:1;min-width:0;overflow-wrap:anywhere}
+.pick input{flex-shrink:0}
+
+.treepanel{background:linear-gradient(#cfeadf,#e9f6ef 80%)}
+.tree{position:relative;max-width:560px;margin:0 auto}
+.fir{display:block;width:100%;height:auto}
+.ornament,.gift{position:absolute;width:11.5%;min-width:42px;translate:-50% 0;filter:drop-shadow(0 3px 3px #0d33264d)}
+.ornament svg,.gift svg{display:block;width:100%;height:auto}
+.ornament:hover,.gift:hover{z-index:2}
+.ornament:hover svg,.gift:hover svg{transform:scale(1.1)}
+.ornament b{position:absolute;right:-3px;bottom:-5px;min-width:21px;padding:1px 5px;border-radius:20px;background:#fff;border:2px solid #143e32;font-size:.76rem;line-height:1.3}
+.ornament.mine b{background:#ffe6a6}
+.treeempty{position:absolute;inset:46% 18% auto;text-align:center;background:#fffffff0;border-radius:12px;padding:12px}
+.treelegend{display:flex;flex-wrap:wrap;justify-content:center;gap:8px 18px;margin-top:12px;font-size:.9rem;font-weight:650}
+.treelegend span{display:inline-flex;align-items:center;gap:5px}
+.treelegend svg{width:26px;height:26px}
+.wishes{margin-top:0}
+.wishes+.section-title{margin-top:30px}
+.wishrow{display:flex;align-items:center;gap:14px;padding:15px 0;border-bottom:1px solid var(--line)}
+.wishrow:last-child{border-bottom:0}
+.wishrow>div:first-of-type{flex:1;min-width:0}
+.wishrow small{display:block;overflow-wrap:anywhere}
+.wishicon svg{width:44px;height:44px}
+.wishacts{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px}
+.wishcats{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:16px}
+.wishcats legend{margin-bottom:8px}
+.wishcats label{display:flex;flex-direction:column;align-items:center;gap:4px;padding:12px 6px;border:2px solid var(--line);border-radius:14px;cursor:pointer;font-weight:650;font-size:.92rem}
+.wishcats label:has(:checked){border-color:var(--green);background:#edf7f0}
+.wishcats svg{width:46px;height:46px}
+@media(max-width:700px){.wishrow{flex-wrap:wrap}.wishrow>div:first-of-type{flex-basis:calc(100% - 60px)}.wishacts{width:100%}}
+@media(max-width:1400px){.many .tab svg{display:none}}
+@media(min-width:786px) and (max-width:1240px){nav .tab svg{display:none}}
+@media(min-width:786px) and (max-width:1020px){.many{gap:6px}.bar .many .tab{font-size:.8rem;gap:3px}}
+@media(max-width:785px){.bar .many .tab svg{display:block}.bar .many .tab{font-size:.7rem;letter-spacing:-.05em}}
 </style>
 <!--SCRIPT-->
 </head>
@@ -648,6 +696,8 @@ function tableDay(){
   function upgrade(s){
     for(const field of ['members','claims','proposals','history','seen','expenses'])s[field]??=[]
     s.dinerAliases??=[]
+    s.reminders??=[]
+    s.wishes??=[]
     s.ratios??={}
     // Existing narrowly scoped staff are not silently granted wider publishing rights.
     for(const m of s.members){
@@ -687,6 +737,19 @@ function tableDay(){
     s.orders[0].links=[{name:'阿凱',member:s.members[1].id,id:uid()}]
     apply(s,{type:'propose',event:{title:'週末合作解謎團',date:plus(day(),3),start:'14:00',end:'18:00',art:2,cap:6,fee:10000,note:'歡迎第一次玩的朋友。'}},'sim-1',false)
     apply(s,{type:'claim',ref:people[3].id,method:'轉帳',memo:'入場費已轉帳'},'sim-3',false)
+    const wish=(who,cat,title,note,amount,votes)=>{
+      const id=apply(s,{type:'saveWish',cat,title,note,amount},'sim-'+who,false)
+      for(const v of votes)v==='owner'?apply(s,{type:'voteWish',id,on:true}):apply(s,{type:'voteWish',id,on:true},'sim-'+v,false)
+      return id
+    }
+    wish(0,1,'璀璨寶石對決','兩個人來的時候也有得玩',69000,[1,2,3,'owner'])
+    wish(1,0,'大桌的吊燈換亮一點','晚上看卡片文字有點吃力',120000,[0,2,3])
+    wish(2,2,'補充桌遊點心','不沾手的餅乾優先',30000,[0,1])
+    wish(3,1,'骰盤兩個','骰子常常滾到桌下',40000,[0])
+    wish(0,2,'公用濕紙巾','',0,[])
+    wish(1,1,'卡套補貨','常用尺寸都快用完了',25000,[])
+    const got=wish(2,0,'窗邊加裝小風扇','',0,[0,1,3])
+    apply(s,{type:'grantWish',id:got,date:day(),label:'窗邊小風扇',amount:59000})
     return s
   }
   function shares(o){return R.split(o,o.method).map(r=>({...r,paid:o.paid.includes(r.name)}))}
@@ -795,10 +858,125 @@ function tableDay(){
     }
     return rows.map(r=>({...r,waiting:!!pending(s,r.ref)})).sort((a,b)=>b.date.localeCompare(a.date))
   }
-  function settle(s,request){
-    const m=byId(s,request.author)
-    const r=bills(s,m).find(x=>x.ref===request.ref)
+  const total=rows=>rows.reduce((n,r)=>n+r.amount,0)
+  // Unpaid bills by member. Claims under review are counted apart and never chased.
+  function dues(s){
+    return s.members.map(m=>{
+      const open=bills(s,m).filter(b=>!b.paid),rows=open.filter(b=>!b.waiting),waiting=open.filter(b=>b.waiting)
+      return {id:m.id,name:m.name,rows,total:total(rows),waiting:waiting.length,waitingTotal:total(waiting),reminded:s.reminders.find(r=>r.member===m.id)?.sent||''}
+    }).filter(d=>d.rows.length)
+  }
+  // Money owed under a name with no member account: nobody can be reminded until it is linked.
+  function unlinkedDues(s){
+    const seated=s.events.filter(e=>!e.cancelled&&e.fee).flatMap(e=>e.people.filter(p=>!p.paid&&!p.free&&!actor(s,p.user))
+      .map(p=>({kind:'入場費',name:p.name,title:e.title,date:e.date,amount:e.fee*party(p)})))
+    const eaten=s.orders.flatMap(o=>shares(o).filter(r=>!r.paid&&r.amount&&!o.links?.some(l=>l.name===r.name&&byId(s,l.member)))
+      .map(r=>({kind:'外送費',name:r.name,title:o.shop,date:o.date,amount:r.amount})))
+    return [...seated,...eaten].sort((a,b)=>b.date.localeCompare(a.date))
+  }
+  // Recomputed on every read, so settled, cancelled or submitted bills drop out by themselves.
+  function reminderFor(s,m){
+    const sent=m&&s.reminders.find(r=>r.member===m.id)
+    if(!sent)return null
+    const rows=bills(s,m).filter(b=>!b.paid&&!b.waiting&&sent.refs.includes(b.ref))
+    return rows.length?{sent:sent.sent,rows,total:total(rows)}:null
+  }
+  function remind(s,ids){
+    if(!Array.isArray(ids)||!ids.length)fail('請選擇要提醒的會員。')
+    const targets=dues(s).filter(d=>ids.includes(d.id))
+    if(!targets.length)fail('這些會員目前沒有待付款項。')
+    for(const d of targets){
+      s.reminders=s.reminders.filter(r=>r.member!==d.id)
+      s.reminders.push({member:d.id,sent:now(),refs:d.rows.map(r=>r.ref)})
+    }
+    return targets.length
+  }
+  const wishLimit=3
+  const openWish=(s,id)=>s.wishes.find(w=>w.id===id&&w.state==='open')||fail('這張許願籤已實現或移除。')
+  function wishAction(s,me,a){
+    if(!me)fail('請先以玩家身分登入。')
+    if(a.type==='saveWish'){
+      const old=a.id?openWish(s,a.id):null
+      if(old&&old.author!==me.id)fail('只能修改自己的許願籤。')
+      if(!old&&s.wishes.filter(w=>w.state==='open'&&w.author===me.id).length>=wishLimit)fail('每人最多 '+wishLimit+' 張許願籤，請先修改或移除原有的籤。')
+      const data={cat:num(a.cat,0,2),title:clean(a.title,40),note:clean(a.note||'',150,true),amount:num(a.amount??0)}
+      if(old){Object.assign(old,data,{edited:now()});return old.id}
+      const wish={id:uid(),author:me.id,name:me.name,...data,votes:[],state:'open',sent:now()}
+      s.wishes.push(wish);return wish.id
+    }
+    const wish=openWish(s,a.id)
+    if(a.type==='voteWish'){
+      if(wish.author===me.id)fail('不能附議自己的許願籤。')
+      wish.votes=wish.votes.filter(id=>id!==me.id)
+      if(a.on===true)wish.votes.push(me.id)
+      return wish.votes.length
+    }
+    if(a.type==='removeWish'){
+      if(wish.author!==me.id&&!rights(me.role).money)fail('只能移除自己的許願籤。')
+      s.wishes=s.wishes.filter(w=>w!==wish);return '已移除許願籤。'
+    }
+    // Granting books a real expense. The gift under the tree always reads from that expense.
+    if(!rights(me.role).money)fail('只有大師玩家可以核准支出。')
+    if(!validDate(a.date))fail('請選擇支出日期。')
+    const row={id:uid(),date:a.date,cat:wish.cat,label:clean(a.label,80),amount:num(a.amount,1)}
+    s.expenses.unshift(row)
+    Object.assign(wish,{state:'granted',expense:row.id,granted:now()})
+    return row.id
+  }
+  // Names are visible to the wisher and the owner only, like the attendance lists.
+  function wishList(s,me,admin){
+    return s.wishes.map(({author,name,votes,expense,...w})=>{
+      const spent=expense&&s.expenses.find(x=>x.id===expense)
+      return {...w,votes:votes.length,mine:!!me&&author===me.id,voted:!!me&&votes.includes(me.id),
+        ...(admin||me&&author===me.id?{name:byId(s,author)?.name||name}:{}),
+        ...(spent?{cat:spent.cat,expense:{date:spent.date,label:spent.label,amount:spent.amount}}:{})}
+    }).sort((a,b)=>b.votes-a.votes||a.sent.localeCompare(b.sent))
+  }
+  const payMethods=['轉帳','現金','LINE Pay','其他']
+  // Most used in the member's last ten submissions, the latest one wins a tie. A batch counts once.
+  function usualMethod(s,m){
+    if(!m)return ''
+    const seen=new Set(),counts=new Map()
+    for(const c of s.claims){
+      const key=c.batch||c.id
+      if(c.author!==m.id||!['pending','approved'].includes(c.state)||seen.has(key))continue
+      seen.add(key);counts.set(c.method,(counts.get(c.method)||0)+1)
+      if(seen.size===10)break
+    }
+    return [...counts].sort((a,b)=>b[1]-a[1])[0]?.[0]||''
+  }
+  function submitClaims(s,me,items,a){
+    if(!Array.isArray(items)||!items.length||items.length>200)fail('請選擇要核銷的帳單。')
+    if(new Set(items.map(x=>x?.ref)).size!==items.length)fail('帳單重複，請重新選擇。')
+    if(!payMethods.includes(a.method))fail('請選擇付款方式。')
+    const memo=clean(a.memo||'',150,true),open=bills(s,me)
+    // Check every row before writing any claim, so a batch is all or nothing.
+    const rows=items.map(item=>{
+      const row=open.find(r=>r.ref===item?.ref)
+      if(!row||row.paid||row.waiting||row.amount<=0)fail('此筆帳單已結清、已送審或不屬於你。')
+      if(item.amount!==undefined&&item.amount!==row.amount)fail('帳單金額已更新，請重新核對。')
+      return row
+    })
+    const batch=rows.length>1?{batch:uid()}:{}
+    const claims=rows.map(row=>({id:uid(),author:me.id,name:me.name,ref:row.ref,order:row.order,code:row.code,title:row.title,kind:row.kind,date:row.date,count:row.count||1,amount:row.amount,method:a.method,memo,state:'pending',sent:now(),...batch}))
+    s.claims.unshift(...claims)
+    return claims
+  }
+  function claimedBill(s,request){
+    const r=bills(s,byId(s,request.author)).find(x=>x.ref===request.ref)
     if(!r||r.paid||r.amount!==request.amount)fail('帳目已變動，請退回申請再核對。')
+    return r
+  }
+  function approveClaims(s,me,ids){
+    if(!rights(me.role).money)fail('你沒有此類審核權限。')
+    if(!Array.isArray(ids)||!ids.length||new Set(ids).size!==ids.length)fail('請選擇要核銷的申請。')
+    const claims=ids.map(id=>s.claims.find(c=>c.id===id&&c.state==='pending')||fail('有申請已處理或不存在，請重新核對。'))
+    claims.forEach(c=>claimedBill(s,c))
+    for(const c of claims)processReview(s,me,{kind:'claim',id:c.id,decision:'approved'})
+    return claims.length
+  }
+  function settle(s,request){
+    const r=claimedBill(s,request)
     if(r.kind==='入場費')eventBy(s,r.code).people.find(p=>p.id===r.ref).paid=true
     else s.orders.find(o=>o.id===r.order).paid.push(r.diner)
   }
@@ -825,7 +1003,7 @@ function tableDay(){
     Object.assign(item,{state:a.decision,decided:now(),reviewer:me.name,reviewerId:me.id,reason})
     return item.code||item.id
   }
-  const categories=['水電費','桌遊支出','雜項']
+  const categories=['場地費','桌遊支出','雜項']
   function actuals(s,month){
     const expenses=s.expenses.filter(x=>x.date.startsWith(month)).sort((a,b)=>b.date.localeCompare(a.date))
     const income=s.events.filter(e=>!e.cancelled&&e.date.startsWith(month)).map(e=>({
@@ -927,12 +1105,17 @@ function tableDay(){
       return proposal.id
     }
     if(a.type==='claim'){
-      const row=bills(s,me).find(r=>r.ref===a.ref)
-      if(!row||row.paid||row.waiting||row.amount<=0)fail('此筆帳單已結清、已送審或不屬於你。')
-      if(!['現金','轉帳','LINE Pay','其他'].includes(a.method))fail('請選擇付款方式。')
-      if(a.amount!==undefined&&a.amount!==row.amount)fail('帳單金額已更新，請重新核對。')
-      const claim={id:uid(),author:me.id,name:me.name,ref:row.ref,order:row.order,code:row.code,title:row.title,kind:row.kind,date:row.date,count:row.count||1,amount:row.amount,method:a.method,memo:clean(a.memo||'',150,true),state:'pending',sent:now()}
-      s.claims.unshift(claim);return claim.id
+      return submitClaims(s,me,[{ref:a.ref,amount:a.amount}],a)[0].id
+    }
+    if(a.type==='claimMany'){
+      if(Array.isArray(a.items)&&a.items.some(x=>!Number.isSafeInteger(x?.amount)))fail('帳單金額已更新，請重新核對。')
+      return submitClaims(s,me,a.items,a).length
+    }
+    if(a.type==='approveClaims'&&me)return approveClaims(s,me,a.ids)
+    if(['saveWish','voteWish','removeWish','grantWish'].includes(a.type))return wishAction(s,me,a)
+    if(a.type==='remind'){
+      if(!rights(me?.role).money)fail('只有屋主可以提醒未繳會員。')
+      return remind(s,a.members)
     }
     if(a.type==='review'&&me)return processReview(s,me,a)
     if(a.type==='acceptRequest'){
@@ -1009,7 +1192,10 @@ function tableDay(){
     }
     if(a.type==='deleteExpense'){
       if(!s.expenses.some(x=>x.id===a.id))fail('找不到支出。')
-      s.expenses=s.expenses.filter(x=>x.id!==a.id);return '已刪除支出。'
+      s.expenses=s.expenses.filter(x=>x.id!==a.id)
+      // Undoing the purchase puts the wish back on the tree with its votes.
+      for(const w of s.wishes)if(w.expense===a.id){w.state='open';delete w.expense;delete w.granted}
+      return '已刪除支出。'
     }
     if(a.type==='ratios'){
       if(!validDate(a.month+'-01')||!Array.isArray(a.ratios)||a.ratios.length!==3||a.ratios.reduce((a,r)=>a+num(r,0,100),0)!==100)fail('三項比例請填整數，合計需為 100%。')
@@ -1113,7 +1299,7 @@ function tableDay(){
     const dinerAliases=s.dinerAliases.filter(x=>me&&x.user===me.id&&byId(s,x.member))
       .map(({id,name,member})=>({id,name,member,display:byId(s,member).name}))
     return {events,admin,dinerAliases,me:me?tag(me):null,caps,orders,reports,contacts:admin||caps.publish||orders.length?s.members.map(m=>({id:m.id,name:m.name})):[],invite:admin?s.invite:'',next:admin?s.next:null,
-      members:admin?s.members.map(tag):[],history:admin?s.history.slice(0,100):[],bills:bills(s,me),
+      members:admin?s.members.map(tag):[],history:admin?s.history.slice(0,100):[],bills:bills(s,me),reminder:reminderFor(s,me),usualMethod:usualMethod(s,me),wishes:wishList(s,me,admin),dues:caps.money?dues(s):[],unlinkedDues:caps.money?unlinkedDues(s):[],
       paymentRecords:caps.paymentRead?paymentRecords(s):[],claims:s.claims.filter(c=>caps.money||c.author===me?.id),
       proposals:s.proposals.filter(p=>caps.requests||p.author===me?.id)}
   }
@@ -1251,7 +1437,8 @@ function tableDay(){
       }
     }else if(/^付款 [A-Fa-f0-9]{8}$/.test(text)){
       const number=text.split(' ')[1]
-      for(const method of ['現金','轉帳','LINE Pay','其他'])out.push(['已付 · '+method,'申請核銷 '+number+' '+method])
+      const usual=v.usualMethod
+      for(const method of [...payMethods].sort((a,b)=>(b===usual)-(a===usual)))out.push([(method===usual?'常用 · ':'已付 · ')+method,'申請核銷 '+number+' '+method])
     }else if(/帳單|費用|多少|賬單|帳款|應付金額/.test(text)){
       for(const b of v.bills.filter(b=>!b.paid&&!b.waiting).slice(0,7))out.push(['申請 '+(b.code?'#'+b.code:'餐費 '+ref(b.ref).slice(0,4))+' '+cash(b.amount),'付款 '+ref(b.ref)])
     }else if(!admin){
@@ -1263,10 +1450,11 @@ function tableDay(){
     if(!admin)out.push(['申請開團','開團 教學'])
     return out.slice(0,13)
   }
-  return {dinerAlias,suggestedMembers,defaultFee,canManage,seats,party,categories,monthReport,R,uid,fresh,demo,names,day,plus,clock,validDate,dateText,status,cash,apply,view,join,sorted,bot,addOrder,shares,bill,info,upgrade,roles,venue,actor,register,rights,queue,personas,seedProfiles,quick,conflict,ref,timeOK,stateName,lineEndpoint}
+  return {wishLimit,payMethods,dinerAlias,suggestedMembers,defaultFee,canManage,seats,party,categories,monthReport,R,uid,fresh,demo,names,day,plus,clock,validDate,dateText,status,cash,apply,view,join,sorted,bot,addOrder,shares,bill,info,upgrade,roles,venue,actor,register,rights,queue,personas,seedProfiles,quick,conflict,ref,timeOK,stateName,lineEndpoint}
 }
 
 const icons={
+tree:'M12 2l5 6h-3l5 6h-4l4 5H5l4-5H5l5-6H7zM12 19v3',
 grid:'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z',
 calendar:'M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2M7 3v4m10-4v4M3 10h18M7 14h2m3 0h2m-7 3h2',
 wallet:'M19 8V5.5A1.5 1.5 0 0 0 17.5 4H6a3 3 0 0 0 0 6h15v10H6a3 3 0 0 1-3-3V7m18 6h-5v4h5',
@@ -1350,6 +1538,25 @@ function avatar(name,i=0){
   return `<svg aria-hidden="true" viewBox="0 0 40 40" class="avatar"><circle cx="20" cy="20" r="20" fill="${c}"/><path d="M5 38q2-8 15-8t15 8q-15 5-30 0" fill="${['#46967e','#d68147','#fff9e3','#917ac2'][i%4]}"/><path d="M7 28Q2 5 19 5q18-1 15 23l-8 4H12z" fill="${hair}"/><path d="M9 17q5 0 9-7 4 7 13 7v5q0 10-11 10T9 22z" fill="#ffdab2"/><g stroke="#30281f" fill="none" stroke-width="1.6" stroke-linecap="round"><path d="M15 20v1m10-1v1m-7 5q2 2 4 0"/>${i%3===1?'<circle cx="14" cy="21" r="4"/><circle cx="26" cy="21" r="4"/><path d="M18 21h4"/>':''}</g></svg>`
 }
 
+// One ornament per budget: a house for the venue, a die for games, a bauble for everything else.
+function ornament(cat,gift=false){
+ const line='stroke="#143e32" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"'
+ if(gift)return `<svg viewBox="0 0 64 64" aria-hidden="true"><g ${line}><path fill="${['#e2604c','#f2b63f','#8a81bd'][cat]}" d="M9 28h46v29H9z"/><path fill="${['#f07f6b','#ffcf66','#a69ed6'][cat]}" d="M5 19h54v11H5z"/><path fill="#fff6df" d="M27 19h10v38H27z"/><path fill="#fff6df" d="M32 19C20 19 14 6 22 5s10 14 10 14 2-13 10-14 2 14-10 14z"/></g></svg>`
+ const body=[
+  '<path fill="#fff3d6" d="M14 32h36v25H14z"/><path fill="#e2604c" d="M8 34 32 14l24 20z"/><path fill="#f2b63f" d="M27 43h10v14H27z"/><path d="M19 40h3m20 0h3" />',
+  '<path fill="#ffd65c" d="M13 20h38v37H13z"/><g fill="#143e32" stroke="none"><circle cx="22" cy="29" r="3.6"/><circle cx="42" cy="29" r="3.6"/><circle cx="32" cy="38.500" r="3.6"/><circle cx="22" cy="48" r="3.6"/><circle cx="42" cy="48" r="3.6"/></g>',
+  '<circle fill="#a69ed6" cx="32" cy="38" r="20"/><path fill="none" d="M13 34q9 7 19 0t19 0M15 45q8 6 17 0t17 0"/><circle fill="#fff" stroke="none" cx="25" cy="27" r="3.500"/>'
+ ][cat]
+ return `<svg viewBox="0 0 64 64" aria-hidden="true"><g ${line}><path fill="none" d="M32 2v10"/>${body}<path fill="#f2b63f" d="M28 9h8v7h-8z"/></g></svg>`
+}
+const firTree=`<svg class="fir" viewBox="0 0 600 660" aria-hidden="true"><ellipse cx="300" cy="606" rx="292" ry="50" fill="#fff"/><g fill="#fff" opacity=".9"><circle cx="58" cy="118" r="5"/><circle cx="118" cy="252" r="4"/><circle cx="42" cy="372" r="6"/><circle cx="154" cy="70" r="4"/><circle cx="462" cy="92" r="5"/><circle cx="538" cy="196" r="6"/><circle cx="494" cy="300" r="4"/><circle cx="568" cy="410" r="5"/></g>
+<g stroke="#143e32" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"><path fill="#a5673f" d="M272 540h56v60q-28 9-56 0z"/>
+<path fill="#17714f" d="M300 270 556 548q-42 24-86 2-42 24-85 2-42 22-85 0-43 22-85 0-43 22-85-2-44 22-86-2z"/>
+<path fill="#1f8a61" d="M300 140 492 388q-32 20-64 2-32 20-64 2-32 18-64 0-32 18-64 0-32 18-64-2-32 18-64-2z"/>
+<path fill="#2ba274" d="M300 44 430 234q-26 16-52 1-26 16-52 1-26 14-52 0-26 15-52-1-26 15-52-1z"/>
+<path fill="#ffd65c" d="m300 6 12 25 27 4-20 19 5 27-24-13-24 13 5-27-20-19 27-4z"/></g>
+<g fill="none" stroke="#ffe39a" stroke-width="5" stroke-linecap="round" opacity=".75"><path d="M232 168q66 40 140-12M186 322q110 56 232-16M126 470q170 74 354-18"/></g></svg>`
+
 const C=tableDay(), {day,clock,plus,cash,sorted,dateText,status}=C
 const $=s=>document.querySelector(s)
 const root=$('#root'),layer=$('#layer'),toast=$('#toast')
@@ -1366,9 +1573,9 @@ const token=storage.get('user')||C.uid()
 let adminKey=''
 try{adminKey=sessionStorage.getItem('tableday-admin')||''}catch{}
 let asFriend=false,live=null,raw,db,mode=invite?'live':storage.get('mode')||'demo',page=0,focus=day(),month=focus.slice(0,7),filter='全部',q='',showSearch=false,more=false,who=0,chat=[],modal='',timer,previous,waiting=false,feeFilter='',uploading=false
-const tabs=['活動總覽','場地時段','收費管理','外送分帳','審核中心','我的帳單'], symbols=['grid','calendar','wallet','food','list','wallet'],personas=C.personas
+const tabs=['活動總覽','場地時段','收費管理','外送分帳','審核中心','我的帳單','許願樹'], symbols=['grid','calendar','wallet','food','list','wallet','tree'],personas=C.personas
 const activeUser=()=>asFriend?'sim-'+who:'local-owner'
-let reviewPane='',lineSdk=null,dmLast='',lineRequested=false
+let reviewPane='',wishPane='all',lineSdk=null,dmLast='',lineRequested=false
 const roleName=()=>C.roles[db.me?.role]||'一般玩家'
 const btn=(act,label,icon='',style='soft',extra='')=>`<button type="button" class="btn ${style}" data-act="${act}" ${extra}>${icon?ic(icon):''}${label}</button>`
 const ib=(act,icon,title,style='')=>`<button type="button" data-act="${act}" class="ib ${style}" title="${h(title)}" aria-label="${h(title)}">${ic(icon)}</button>`
@@ -1424,7 +1631,7 @@ function show(title,body,key='',className=''){
 function close(){modal='';layer.innerHTML='';layer.dataset.key='';document.body.classList.remove('locked');if(previous?.isConnected)previous.focus({preventScroll:true})}
 function dayHeader(d){const t=new Date(d);return `${t.getUTCFullYear()} 年 ${t.getUTCMonth()+1} 月 ${t.getUTCDate()} 日 <span class="wk">星期${'日一二三四五六'[t.getUTCDay()]}</span>`}
 function navPages(){
-  const pages=db.admin?[0,1,2,3]:[0,1,2,3,5]
+  const pages=db.admin?[0,1,2,3,6]:[0,1,2,3,6,5]
   if(db.caps.requests||db.caps.money)pages.push(4)
   return pages
 }
@@ -1433,7 +1640,7 @@ function trialSwitch(id='trial'){
 }
 function header(){
   const count=C.queue(db).length
-  return `<header><div class="bar wrap"><button data-act="page:0" class="brand">${logo}<span><b>揪一桌</b><small>${C.venue}</small></span></button><nav aria-label="主要選單">${navPages().map(i=>`<button data-act="page:${i}" class="tab ${page===i?'on':''}" aria-current="${page===i?'page':'false'}">${ic(symbols[i],19)}${i===4&&!db.admin?'開團需求':tabs[i]}${i===4&&count?'<sup>'+count+'</sup>':''}</button>`).join('')}</nav><div class="user">${raw?btn('chat','<span>LINE 私訊</span>','line','linebtn','aria-label="LINE 模擬私訊"'):''}<button data-act="account" class="account" aria-label="我的空間">${avatar('',asFriend?who:1)}<span>${h(db.me?.name||'我的空間')} · ${h(roleName())}</span>${ic('down',16)}</button></div></div></header>
+  return `<header><div class="bar wrap"><button data-act="page:0" class="brand">${logo}<span><b>揪一桌</b><small>${C.venue}</small></span></button><nav aria-label="主要選單" class="${navPages().length>6?'many':''}">${navPages().map(i=>`<button data-act="page:${i}" class="tab ${page===i?'on':''}" aria-current="${page===i?'page':'false'}">${ic(symbols[i],19)}${i===4&&!db.admin?'開團需求':tabs[i]}${i===4&&count?'<sup>'+count+'</sup>':''}</button>`).join('')}</nav><div class="user">${raw?btn('chat','<span>LINE 私訊</span>','line','linebtn','aria-label="LINE 模擬私訊"'):''}<button data-act="account" class="account" aria-label="我的空間">${avatar('',asFriend?who:1)}<span>${h(db.me?.name||'我的空間')} · ${h(roleName())}</span>${ic('down',16)}</button></div></div></header>
   ${!raw&&db.lineTest?'<section class="trialbar"><div class="wrap split"><b>LINE 單人測試 · 獨立測試帳本</b><span>僅回覆指定帳號的私訊</span></div></section>':''}
   ${raw&&mode==='demo'?`<section class="trialbar"><div class="wrap split"><div class="inline"><b>示範模式</b><span>切換 LINE 身分，試跑報名、送審與核銷</span></div>${trialSwitch()}</div></section>`:''}`
 }
@@ -1460,7 +1667,7 @@ function homeList(){
 function home(){
   const today=onDay(day())
   return `<section class="hero">${scene}<div class="hero-body"><div class="hero-date">${ic('calendar',18)}${dayHeader(day())}</div><h1>今天有 <strong>${today.length}</strong> 場活動</h1><div class="inline">${db.admin?btn('new','新增活動','plus','primary')+btn('import','匯入外送單','receipt','hero2'):db.caps.publish?btn('new','新增活動','plus','primary')+btn('pane:events','開團需求','list','hero2'):btn('new','申請開團','plus','primary')+btn('myrequests','我的申請','list','hero2')}</div></div></section>
-  <div class="columns"><section class="main-col"><div class="section-title"><h2>近期活動</h2><div class="inline tiny"><div class="segments">${['全部','報名中',db.admin?'已額滿':'已報名','已結束'].map(t=>btn('filter:'+t,t,'',filter===t?'active':'')).join('')}</div>${ib('search','search','搜尋活動','search')}</div></div>${showSearch?`<div class="searchrow">${input('query',q,'search','id="query" placeholder="搜尋名稱、編號或日期"')}${ib('search','close','關閉搜尋')}</div>`:''}<div class="elist" id="events">${homeList()}</div></section>
+  ${reminderBanner()}<div class="columns"><section class="main-col"><div class="section-title"><h2>近期活動</h2><div class="inline tiny"><div class="segments">${['全部','報名中',db.admin?'已額滿':'已報名','已結束'].map(t=>btn('filter:'+t,t,'',filter===t?'active':'')).join('')}</div>${ib('search','search','搜尋活動','search')}</div></div>${showSearch?`<div class="searchrow">${input('query',q,'search','id="query" placeholder="搜尋名稱、編號或日期"')}${ib('search','close','關閉搜尋')}</div>`:''}<div class="elist" id="events">${homeList()}</div></section>
   <aside>${calendar()}${summary(today)}</aside></div>`
 }
 function sums(es){
@@ -1506,7 +1713,7 @@ function payments(){
  <h3>本月結餘</h3><div class="moneybig ${r.paid<r.spent?'danger':''}">${cash(r.net)}</div><div class="split"><span>本月實收入場費</span><b>${cash(r.paid)}</b></div><div class="split"><span>本月實際支出</span><b>${cash(r.spent)}</b></div>${db.admin?btn('expense','新增支出','plus','primary wide'):'<p class="hint">公開收支明細，僅屋主可編輯。</p>'}</section></div>`
  const rows=`<div class="ledgergrid"><section class="panel"><div class="split"><h3>支出明細</h3><small>${r.expenses.length} 筆</small></div>${r.expenses.map(x=>`<div class="ledgerrow"><i class="dot cat${x.cat}"></i><div><b>${h(x.label)}</b><small>${x.date} · ${C.categories[x.cat]}</small></div><strong>${cash(x.amount)}</strong>${db.admin?ib('expense:'+x.id,'edit','編輯支出'):''}</div>`).join('')||empty('本月尚無支出','receipt')}</section>
  <section class="panel"><div class="split"><h3>各場入場費</h3><small>實收 / 應收</small></div>${r.income.map(x=>`<div class="ledgerrow"><div><b>${h(x.title)}</b><small>${x.date} · ${x.count} 人 · 每人 ${cash(x.fee)}</small></div><strong>${cash(x.amount)} <small>/ ${cash(x.due)}</small></strong></div>`).join('')||empty('本月尚無活動')}</section></div>`
- return head('收費管理','信義桌遊小屋 · 每月收支公開給會員查看。',datePicker())+summary+rows+readLedger+
+ return head('收費管理','信義桌遊小屋 · 每月收支公開給會員查看。',datePicker())+duesPanel()+summary+rows+readLedger+
  (db.admin?`<div class="split section-title paytitle"><h2>${dateText(focus)} 收費名單</h2><div class="inline">${btn('unpaid',feeFilter?'顯示全部':'只看未收費','filter',feeFilter?'primary small':'outline small')}${btn('export','匯出本月','','outline small')}</div></div>
  <div class="paymentgrid">${es.map(e=>`<section class="panel"><div class="split"><h3>${h(e.title)}</h3>${btn('detail:'+e.code,'新增成員','plus','link')}</div><p>${e.start} – ${e.end} · ${C.seats(e)} 人 · 實收 ${cash(sums([e]).paid)}</p>${e.people.filter(p=>!feeFilter||(!p.free&&!p.paid&&e.fee)).map(p=>payRow(e,p)).join('')||empty(feeFilter?'沒有待收款項':'尚無報名','user')}</section>`).join('')||empty('當天沒有活動。','calendar',btn('new','新增活動','plus','primary'))}</div>`:'')
 }
@@ -1609,19 +1816,128 @@ function linkForm(type,id,k){
  show(type==='memberAdd'?'從會員名單加入':'連結會員',contacts.length?`<form id="linkForm" data-kind="${type}" data-id="${id}" data-k="${k||''}"><p>${o?'「'+h(name)+'」的 '+cash(r.amount)+' 餐費會顯示在所選會員的私人帳單。':p?'連結後，會員可查看及修改這筆報名。':'選擇會員代為報名。'}同名時請核對會員編號。</p>
  <span class="field linkfield">${field('會員',`<select name="member" ${selected?'':'required'}><option value="">${selected?'解除連結':'選擇會員'}</option>${contacts.map(m=>`<option value="${m.id}" ${m.id===value?'selected':''}>${h(m.name)} · ${C.ref(m.id)}</option>`).join('')}</select>`)}</span>${o?rememberDiners:''}<button class="btn primary wide">確認</button></form>`:empty('尚無會員，請先邀請朋友加入。','users'))
 }
+const sumOf=rows=>rows.reduce((n,r)=>n+r.amount,0)
+const billLine=r=>`${r.date} · ${r.kind}${r.count>1?' · 共 '+r.count+' 人':''}`
+function duesPanel(){
+ if(!db.caps.money)return ''
+ const list=db.dues,loose=db.unlinkedDues
+ return `<section class="panel dues"><div class="split"><h3>未繳費提醒</h3>${list.length>1?btn('remind:all','提醒全部 '+list.length+' 人','','outline small'):''}</div>
+ <p class="hint">由你手動提醒，不會自動發送。會員開啟網站時會看到待付明細，不會傳送 LINE 訊息。</p>
+ ${list.map(d=>`<div class="ledgerrow"><details><summary><b>${h(d.name)}</b> <small>${C.ref(d.id)} · ${d.rows.length} 筆待付${d.waiting?' · 另有 '+d.waiting+' 筆待核銷 '+cash(d.waitingTotal):''}${d.reminded?' · 上次提醒 '+h(d.reminded):''}</small></summary>${d.rows.map(r=>`<div class="lineitem"><span>${h(r.title)}<small>${billLine(r)}</small></span><span>${cash(r.amount)}</span></div>`).join('')}</details><strong>${cash(d.total)}</strong>${btn('remind:'+d.id,d.reminded?'再次提醒':'提醒','','soft small','aria-label="提醒 '+h(d.name)+'"')}</div>`).join('')||empty('會員都已繳清或送出核銷。','check')}
+ ${loose.length?`<details class="loose"><summary>另有 ${loose.length} 筆未連結會員，合計 ${cash(sumOf(loose))}，無法提醒</summary>${loose.map(r=>`<div class="lineitem"><span>${h(r.name)} · ${h(r.title)}<small>${billLine(r)}</small></span><span>${cash(r.amount)}</span></div>`).join('')}</details>`:''}</section>`
+}
+function reminderBanner(){
+ const r=db.reminder
+ if(!r)return ''
+ return `<section class="panel remind" role="status"><div class="split"><h3>屋主提醒你有 ${r.rows.length} 筆款項待付</h3><b>${cash(r.total)}</b></div>
+ ${r.rows.map(x=>`<div class="lineitem"><span>${h(x.title)}<small>${billLine(x)}</small></span><span>${cash(x.amount)}</span></div>`).join('')}
+ <div class="split"><small>${h(r.sent)} 提醒</small>${btn('claimMany:reminder','我已付款，申請核銷','check','primary small')}</div></section>`
+}
+const pickRow=(value,amount,title,detail,on)=>`<label class="check pick"><input type="checkbox" name="pick" data-pick value="${h(value)}" data-amount="${amount}" ${on?'checked':''}><span><b>${title}</b><small>${detail}</small></span><strong>${cash(amount)}</strong></label>`
+const pickTotal=rows=>`<p class="split note"><span>已選 <b data-picked>${rows.length}</b> 筆</span><strong class="moneybig" data-pickedtotal>${cash(sumOf(rows))}</strong></p>`
+const picked=form=>[...form.querySelectorAll('[data-pick]')].filter(el=>el.checked)
+function syncPicks(form){
+ const on=picked(form)
+ form.querySelector('[data-picked]').textContent=on.length
+ form.querySelector('[data-pickedtotal]').textContent=cash(on.reduce((n,el)=>n+Number(el.dataset.amount),0))
+ form.querySelector('button.primary').disabled=!on.length
+}
+const payFields=()=>`${field('已使用的付款方式','<select name="method" required><option value="">請選擇</option>'+opts(C.payMethods,db.usualMethod)+'</select>'+(db.usualMethod?'<small>已帶入你常用的付款方式，若這次不同請更改。</small>':''),'fullrow')}
+ ${field('付款備註（選填）','<textarea rows="3" name="memo" maxlength="150" placeholder="例如：轉帳末五碼、交給誰或付款時間。請勿填寫完整卡號。"></textarea>','fullrow')}`
+function claimManyForm(source){
+ const rows=source==='reminder'?db.reminder?.rows||[]:db.bills.filter(b=>!b.paid&&!b.waiting)
+ if(!rows.length)throw Error('目前沒有待付款項。')
+ show('一次核銷多筆',`<form id="claimManyForm" class="formgrid"><p class="hint fullrow">只勾選你已付款的項目。</p><div class="fullrow">${rows.map(r=>pickRow(r.ref,r.amount,h(r.title),billLine(r),true)).join('')}${pickTotal(rows)}</div>
+ ${payFields()}
+ <p class="hint fullrow">大師玩家確認後才會標記為已收款。</p><button class="btn primary fullrow">送出核銷申請</button></form>`)
+}
+// A batch opens preselected. Otherwise nothing is ticked, so each payment is checked on purpose.
+function approveManyForm(batch=''){
+ const rows=db.claims.filter(c=>c.state==='pending'&&(!batch||c.batch===batch))
+ if(!rows.length)throw Error('這些申請已處理。')
+ show('批次確認收款',`<form id="approveManyForm"><p class="hint">請先核對實際收到的款項，只勾選已收到的項目。</p>${rows.map(r=>pickRow(r.id,r.amount,h(r.name)+' · '+h(r.title),billLine(r)+' · '+h(r.method)+(r.memo?' · '+h(r.memo):''),!!batch)).join('')}${pickTotal(batch?rows:[])}
+ <button class="btn primary wide" ${batch?'':'disabled'}>已確認收款，完成核銷</button></form>`)
+}
+// Rows from the top of the tree down. More votes always hang higher, ties keep the older wish first.
+const boughs=[[1,118],[2,200],[3,286],[4,372],[5,474]]
+function hang(wishes){
+ const shown=wishes.slice(0,15),rows=boughs.map(()=>[])
+ const room=r=>boughs.slice(r).reduce((n,[size],i)=>n+size-rows[r+i].length,0)
+ let row=0
+ shown.forEach((w,i)=>{
+  // Few votes start low, but a crowded tree pushes them up so that everything shown still fits.
+  let r=Math.max(row,4-Math.min(4,w.votes))
+  while(r>row&&room(r)<shown.length-i)r--
+  if(rows[r].length===boughs[r][0])r++
+  rows[row=r].push(w)
+ })
+ return rows.flatMap((list,r)=>list.map((w,k)=>{
+  const side=(k-(list.length-1)/2)*(r%2?-1:1)
+  // Rows sit far enough apart to sway sideways when they are not full.
+  const sway=r&&list.length<boughs[r][0]?(r%2?-44:44):0
+  return {w,x:300+sway+side*88,y:boughs[r][1]+(k-(list.length-1)/2)*5}
+ }))
+}
+const wishById=id=>db.wishes.find(w=>w.id===id)
+const spot=(x,y)=>`left:${(x/6).toFixed(2)}%;top:${(y/6.6).toFixed(2)}%`
+function voteButton(w){
+ return w.mine?`<span class="tag">${w.votes} 人附議</span>`:btn('voteWish:'+w.id,(w.voted?'已附議 ':'附議 ')+w.votes,w.voted?'check':'plus',(w.voted?'primary':'outline')+' small',`aria-pressed="${w.voted}"`)
+}
+function wishRow(w){
+ const gift=w.state==='granted'
+ return `<article class="wishrow"><span class="wishicon">${ornament(w.cat,gift)}</span><div><h3>${h(w.title)}</h3>${w.note?'<p>'+h(w.note)+'</p>':''}
+ <small>${C.categories[w.cat]}${gift?' · '+w.expense.date+' 已實現 · '+h(w.expense.label)+' '+cash(w.expense.amount)+' · '+w.votes+' 人附議':(w.amount?' · 預估 '+cash(w.amount):'')}${w.name?' · '+(w.mine?'我的籤':h(w.name)):''}${w.edited&&!gift?' · '+w.edited+' 修改':''}</small></div>
+ ${gift?'<span class="tag open">已實現</span>':`<div class="wishacts">${voteButton(w)}${w.mine?btn('wish:'+w.id,'修改','edit','link'):''}${w.mine||db.caps.money?btn('removeWish:'+w.id,'移除','','link danger'):''}${db.caps.money?btn('grantWish:'+w.id,'核准支出','check','primary small'):''}</div>`}</article>`
+}
+function wishPage(){
+ const open=db.wishes.filter(w=>w.state==='open'),gifts=db.wishes.filter(w=>w.state==='granted').sort((a,b)=>b.granted.localeCompare(a.granted)),mine=open.filter(w=>w.mine)
+ const hung=hang(open),list=wishPane==='gifts'?gifts:wishPane==='all'?open:open.filter(w=>w.cat===+wishPane)
+ const add=mine.length<C.wishLimit?btn('wish','寫許願籤','plus','primary'):''
+ return head('許願樹','許下小屋的添購願望，附議越多掛得越高。',add)+
+ `<div class="columns wishes"><section class="panel treepanel"><div class="tree">${firTree}
+ ${hung.map(({w,x,y})=>`<button type="button" class="ornament ${w.mine?'mine':''}" data-act="wishDetail:${w.id}" style="${spot(x,y)}" title="${h(w.title)}" aria-label="${C.categories[w.cat]}願望，${h(w.title)}，${w.votes} 人附議">${ornament(w.cat)}<b>${w.votes}</b></button>`).join('')}
+ ${gifts.slice(0,6).map((w,i)=>`<button type="button" class="gift" data-act="wishDetail:${w.id}" style="${spot([210,390,120,480,40,560][i],572+(i%3)*12)}" title="${h(w.title)}" aria-label="已實現的願望，${h(w.title)}">${ornament(w.cat,true)}</button>`).join('')}
+ ${open.length?'':'<p class="treeempty">樹上還沒有飾品，寫下第一張許願籤吧。</p>'}</div>
+ <div class="treelegend">${C.categories.map((c,i)=>`<span>${ornament(i)}${c}</span>`).join('')}<span>${ornament(0,true)}已實現</span></div>${open.length>hung.length?`<p class="hint">樹上顯示前 ${hung.length} 個，另有 ${open.length-hung.length} 個在下方清單。</p>`:''}</section>
+ <aside><section class="panel"><div class="split"><h3>我的許願籤</h3><b>${mine.length} / ${C.wishLimit}</b></div>${mine.map(w=>btn('wish:'+w.id,h(w.title)+' · '+w.votes+' 人附議','edit','soft wide')).join('')||'<p>還沒有許願。</p>'}${add?'':'<p class="hint">已達上限。可修改或移除原有的籤，願望實現後也會空出名額。</p>'}</section>
+ <div class="tip">${ic('info')}<p>大師玩家核准支出後，飾品會變成樹下的禮物，並記入當月支出明細。</p></div></aside></div>
+ <div class="section-title"><h2>願望清單</h2></div><div class="reviewtabs">${[['all','全部',open.length],...C.categories.map((c,i)=>[String(i),c,open.filter(w=>w.cat===i).length]),['gifts','已實現',gifts.length]].map(([id,label,n])=>btn('wishPane:'+id,label+' <small>'+n+'</small>','',wishPane===id?'active':'')).join('')}</div>
+ <section class="panel wishlist">${list.map(wishRow).join('')||empty(wishPane==='gifts'?'還沒有實現的願望。':'這裡還沒有願望。','tree')}</section>`
+}
+function wishDetail(id){
+ const w=wishById(id)
+ if(!w)throw Error('這張許願籤已移除。')
+ show(w.state==='granted'?'已實現的願望':'許願籤',wishRow(w),'wish:'+id)
+}
+function wishForm(id=''){
+ const w=id?wishById(id):{cat:1,title:'',note:'',amount:0}
+ if(!w||id&&(!w.mine||w.state!=='open'))throw Error('只能修改自己尚未實現的許願籤。')
+ show(id?'修改許願籤':'寫許願籤',`<form id="wishForm">${input('id',id,'hidden')}<fieldset class="wishcats"><legend>這個願望用在哪裡？</legend>${C.categories.map((c,i)=>`<label><input type="radio" name="cat" value="${i}" ${w.cat===i?'checked':''} required>${ornament(i)}<span>${c}</span></label>`).join('')}</fieldset>
+ <div class="formgrid">${field('願望',input('title',w.title,'text','required autofocus maxlength="40" placeholder="例如：添購雙人桌遊"'),'fullrow')}
+ ${field('說明（選填）','<textarea name="note" rows="3" maxlength="150" placeholder="想要的原因、款式或連結">'+h(w.note)+'</textarea>','fullrow')}
+ ${field('預估金額（元，選填）',input('amount',w.amount?w.amount/100:'','number','min="0" step="1" placeholder="不確定可留空"'),'fullrow')}
+ <p class="hint fullrow">內容會公開給所有會員，姓名只有你和大師玩家看得到。</p><button class="btn primary fullrow">${id?'儲存修改':'掛上許願樹'}</button></div></form>`)
+}
+function grantForm(id){
+ const w=wishById(id),month=day().slice(0,7),c=db.reports[month].cats[w?.cat]
+ if(!w||w.state!=='open')throw Error('這張許願籤已實現或移除。')
+ show('核准支出',`<form id="grantForm" class="formgrid">${input('id',id,'hidden')}<div class="fullrow note"><b>${h(w.title)}</b><p>${c.label} · ${w.votes} 人附議${w.amount?' · 預估 '+cash(w.amount):''}</p><p>${month} 預算 ${cash(c.plan)}，已支出 ${cash(c.spent)}，${c.plan<c.spent?'<b class="danger">已超支 '+cash(c.spent-c.plan)+'</b>':'剩餘 '+cash(c.plan-c.spent)}</p></div>
+ ${field('支出日期',input('date',day(),'date','required'))}${field('實付金額（元）',input('amount',w.amount?w.amount/100:'','number','required min="0.01" step="0.01"'))}
+ ${field('費用細項',input('label',w.title,'text','required maxlength="80"'),'fullrow')}
+ <p class="hint fullrow">核准後會新增一筆公開支出，飾品變成樹下的禮物。刪除該筆支出即可復原。</p><button class="btn primary fullrow">核准並記入支出</button></form>`)
+}
 function claimForm(id){
  const r=db.bills.find(r=>r.ref===id&&!r.paid&&!r.waiting)
  if(!r)throw Error('這筆款項無法申請核銷。')
  show('申請付款核銷',`<form id="claimForm" class="formgrid">${input('ref',id,'hidden')}${input('amount',r.amount,'hidden')}
  <div class="fullrow note"><b>${h(r.title)} · ${r.kind}${r.count>1?" · 共 "+r.count+" 人":""}</b><p>${r.date}</p><strong class="moneybig">${cash(r.amount)}</strong></div>
- ${field('已使用的付款方式','<select name="method" required><option value="">請選擇</option>'+opts(['轉帳','現金','LINE Pay','其他'],'')+'</select>','fullrow')}
- ${field('付款備註（選填）','<textarea rows="3" name="memo" maxlength="150" placeholder="例如：轉帳末五碼、交給誰或付款時間。請勿填寫完整卡號。"></textarea>','fullrow')}
+ ${payFields()}
  <p class="hint fullrow">確認你已付款再送出。大師玩家確認後才會標記為已收款。</p><button class="btn primary fullrow">送出核銷申請</button></form>`)
 }
 function myPage(){
  const sum=rs=>cash(rs.reduce((s,x)=>s+x.amount,0))
  const bills=db.bills, due=bills.filter(b=>!b.paid&&!b.waiting)
- return head('我的帳單','入場費與已連結給你的餐費，僅顯示個人帳目。',btn('myrequests','我的申請','list','outline'))+
+ return head('我的帳單','入場費與已連結給你的餐費，僅顯示個人帳目。',(due.length>1?btn('claimMany','一次核銷多筆','check','primary'):'')+btn('myrequests','我的申請','list','outline'))+reminderBanner()+
  metrics([['待付款',sum(due)],['待核銷',sum(bills.filter(b=>b.waiting))],['已確認',sum(bills.filter(b=>b.paid))],['帳單總額',sum(bills)]])+
  `<div class="columns"><div class="elist">${bills.map(b=>{
    const recent=db.claims.find(x=>x.ref===b.ref)
@@ -1635,10 +1951,12 @@ function requestCard(row,mine=false){
  const proposal=!!row.event,e=row.event,kind=proposal?'proposal':'claim'
  const pending=row.state==='pending',self=db.me?.id===row.author
  const label=row.state==='approved'&&!proposal?'已核銷':pending&&!proposal?'待核銷':proposal&&pending?'待承接':proposal&&row.state==='approved'?'已開團':C.stateName[row.state]
+ const mates=pending&&row.batch?db.claims.filter(c=>c.state==='pending'&&c.batch===row.batch):[]
  const overlap=pending&&proposal?C.conflict({events:db.events},e):null
  return `<article class="panel requestcard"><div class="split"><div class="inline">${ic(proposal?'calendar':'wallet')}<h3>${h(e?.title||row.title)}</h3></div><span class="tag ${pending?'full':row.state==='approved'?'open':''}">${label}</span></div>
  <div class="byline">${avatar(row.name,0)}<b>${h(row.name)}</b> <small>${row.sent} 送出</small></div>
  ${proposal?`<p>${C.venue} · ${e.date} · ${e.start} – ${e.end}</p><p>上限 ${e.cap} 人 · ${cash(e.fee)} / 人</p>${e.note?'<p class="note">'+h(e.note)+'</p>':''}`:`<p>${row.date} · ${row.kind}${row.count>1?" · "+row.count+" 人":""} · ${h(row.method)} · <b>${cash(row.amount)}</b></p>${row.memo?'<p class="note">'+h(row.memo)+'</p>':''}`}
+ ${mates.length>1?`<div class="split"><small>同批送出 ${mates.length} 筆 · 合計 ${cash(sumOf(mates))}</small>${db.caps.money&&!mine?btn('approveMany:'+row.batch,'核對整批','','link'):''}</div>`:''}
  ${overlap?'<p class="danger">時段與 #'+overlap.code+' 重疊，需重新選擇時間。</p>':''}
  ${pending?`<div class="reviewactions inline">${self?btn('withdraw:'+kind+':'+row.id,'撤回申請','','outline small'):proposal&&db.caps.requests?(db.admin?btn('reject:'+kind+':'+row.id,'退回','','outline small'):'')+btn('acceptRequest:'+row.id,'承接開團','check','primary small',overlap?'disabled':''):db.caps.money?btn('reject:'+kind+':'+row.id,'退回','','outline small')+btn('approve:'+kind+':'+row.id,'確認收款','check','primary small'):''}</div>`:
  `<div class="decision"><small>${h(row.reviewer)} · ${row.decided}</small>${row.reason?'<p>退回原因 · '+h(row.reason)+'</p>':''}
@@ -1657,7 +1975,7 @@ function reviewPage(){
  const body=reviewPane==='events'?e:reviewPane==='money'?f:past
  return head(db.admin?'審核中心':'開團需求',roleName()+' · '+(open.length?'有 '+open.length+' 筆申請等你確認。':'目前沒有待處理的申請。'),db.admin?btn('share','邀請朋友','share','outline'):btn('myrequests','我的申請','list','outline'))+
  `<div class="reviewtabs">${options.map(([id,title,n])=>btn('pane:'+id,title+(n?' <small>'+n+'</small>':''),'',reviewPane===id?'active':'')).join('')}</div>`+
- (reviewPane==='members'?members():`<div class="paymentgrid">${body.map(r=>requestCard(r)).join('')||empty(reviewPane==='log'?'尚無審核紀錄。':'目前沒有需要處理的申請。','check')}</div>`)
+ (reviewPane==='members'?members():`${reviewPane==='money'&&f.length>1?'<p class="batchbar">'+btn('approveMany','批次確認收款','check','outline')+'</p>':''}<div class="paymentgrid">${body.map(r=>requestCard(r)).join('')||empty(reviewPane==='log'?'尚無審核紀錄。':'目前沒有需要處理的申請。','check')}</div>`)
 }
 function members(){
  return `<div class="columns"><section class="panel"><h3>會員名單</h3><p class="hint">指派權限前請核對會員編號。變更後立即生效。</p>
@@ -1683,7 +2001,7 @@ function render(){
    return
  }
  if(!navPages().includes(page))page=0
- root.innerHTML=header()+`<main class="wrap">${[home,schedule,payments,delivery,reviewPage,myPage][page]()}</main><footer>揪一桌<span>·</span>${mode==='demo'?'示範模式，資料保存在此瀏覽器':OFFLINE?'單機模式，資料保存在此瀏覽器':'連線模式'}<span>·</span>台北時間</footer>`
+ root.innerHTML=header()+`<main class="wrap">${[home,schedule,payments,delivery,reviewPage,myPage,wishPage][page]()}</main><footer>揪一桌<span>·</span>${mode==='demo'?'示範模式，資料保存在此瀏覽器':OFFLINE?'單機模式，資料保存在此瀏覽器':'連線模式'}<span>·</span>台北時間</footer>`
 }
 function goto(p,d=day()){
  page=p;focus=d;month=d.slice(0,7);filter='全部';showSearch=false;more=false;q='';close();render();scrollTo(0,0)
@@ -1954,8 +2272,22 @@ async function action(act,el){
   storage.put('demo',C.demo());for(const id of ['local-owner','sim-0','sim-1','sim-2','sim-3'])storage.put('dm-demo-'+id,[])
   reviewPane='';dmLast='';restore();goto(0)
  }break
- case 'backup':download('揪一桌_'+day()+'.json',JSON.stringify(raw||{events:db.events,orders:db.orders,next:db.next,claims:db.claims,proposals:db.proposals,reports:db.reports,members:db.members},null,2),'application/json');break
+ case 'backup':download('揪一桌_'+day()+'.json',JSON.stringify(raw||{events:db.events,orders:db.orders,next:db.next,claims:db.claims,proposals:db.proposals,reports:db.reports,members:db.members,wishes:db.wishes},null,2),'application/json');break
  case 'claim':claimForm(id);break
+ case 'claimMany':claimManyForm(id);break
+ case 'wish':wishForm(id);break
+ case 'wishDetail':wishDetail(id);break
+ case 'wishPane':wishPane=id;render();break
+ case 'grantWish':grantForm(id);break
+ case 'voteWish':{const w=wishById(id);await update({type:'voteWish',id,on:!w?.voted});if(modal==='wish:'+id)wishDetail(id);break}
+ case 'removeWish':if(confirm('確定移除「'+(wishById(id)?.title||'')+'」？附議紀錄會一併刪除。')){await update({type:'removeWish',id});close();notice('已移除許願籤。')}break
+ case 'approveMany':approveManyForm(id);break
+ case 'remind':{
+  const list=db.dues.filter(d=>id==='all'||d.id===id)
+  if(!list.length)throw Error('目前沒有待付款項。')
+  if(confirm('提醒 '+(list.length>1?list.length+' 位會員':list[0].name)+'，待付合計 '+cash(list.reduce((n,d)=>n+d.total,0))+'？\n會員開啟網站時會看到，不會傳送 LINE 訊息。'))notice('已提醒 '+await update({type:'remind',members:list.map(d=>d.id)})+' 位會員。')
+  break
+ }
  case 'myrequests':myRequests();break
  case 'pane':reviewPane=id;goto(4);break
  case 'reviewMoney':reviewPane='money';goto(4);break
@@ -2021,7 +2353,8 @@ async function action(act,el){
 }
 async function submit(form,submitter){
  const data=new FormData(form),v=Object.fromEntries(data),code=form.dataset.code
- switch(form.id){
+ // form.id would return the hidden field named "id" where a form has one.
+ switch(form.getAttribute('id')){
  case 'matchDiners':{
   const assignments=[...form.querySelectorAll('select')].filter(el=>el.value).map(el=>({name:el.dataset.name,amount:+el.dataset.amount,member:el.value}))
   if(assignments.length)await update({type:'linkDiners',orderId:form.dataset.order,assignments,remember:!!v.remember})
@@ -2040,6 +2373,13 @@ async function submit(form,submitter){
    detail(code);notice(type==='waitlist'?'已加入候補。':type==='join'?'已完成報名。':'已更新報名資料。');break
  }
  case 'claimForm':await update({type:'claim',ref:v.ref,amount:+v.amount,method:v.method,memo:v.memo});goto(5);notice('已送出，等候核銷。');break
+ case 'wishForm':await update({type:'saveWish',id:v.id,cat:+v.cat,title:v.title,note:v.note,amount:Math.round(+v.amount*100)});close();notice(v.id?'許願籤已更新。':'已掛上許願樹。');break
+ case 'grantForm':await update({type:'grantWish',id:v.id,date:v.date,label:v.label,amount:Math.round(+v.amount*100)});close();notice('願望實現！已記入支出。');break
+ case 'claimManyForm':{
+  const n=await update({type:'claimMany',items:picked(form).map(el=>({ref:el.value,amount:+el.dataset.amount})),method:v.method,memo:v.memo})
+  goto(5);notice('已送出 '+n+' 筆，等候核銷。');break
+ }
+ case 'approveManyForm':{const n=await update({type:'approveClaims',ids:picked(form).map(el=>el.value)});close();notice('已核銷 '+n+' 筆，收款紀錄已更新。');break}
  case 'decisionForm':await update({type:'review',...v});close();notice(v.decision==='rejected'?'已退回。':v.kind==='claim'?'已核銷，收款紀錄已更新。':'已核准，活動已開放報名。');break
  case 'partyForm':await update({type:'party',code,person:form.dataset.person,extra:Number(v.count)-1});detail(code);break
  case 'expenseForm':await update({type:'expense',id:v.id,date:v.date,cat:C.categories.indexOf(v.category),label:v.label,amount:Math.round(+v.amount*100)});goto(2,v.date);notice('已更新支出與本月結餘。');break
@@ -2073,6 +2413,7 @@ document.addEventListener('click',ev=>{
 })
 document.addEventListener('submit',ev=>{ev.preventDefault();guard(()=>submit(ev.target,ev.submitter))})
 document.addEventListener('input',ev=>{if(ev.target.id==='query'){q=ev.target.value;$('#events').innerHTML=homeList()}})
+document.addEventListener('change',ev=>{if(ev.target.matches('[data-pick]'))syncPicks(ev.target.form)})
 document.addEventListener('change',ev=>guard(async()=>{
  const el=ev.target,v=el.value
  if(el.id==='focus'||el.id==='recent'){if(C.validDate(v))goto(page,v)}
