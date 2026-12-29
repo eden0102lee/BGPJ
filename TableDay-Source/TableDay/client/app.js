@@ -149,8 +149,25 @@ function payRow(e,p,remove=false){
  return `<div class="payrow">${avatar(p.name,e.people.indexOf(p))}<div class="pname"><b>${h(p.name)}${p.extra?" +"+p.extra:""}</b>${remove&&!p.paid&&!p.waiting?btn("party:"+e.code+":"+p.id,"參加 "+C.party(p)+" 人","","link editparty"):""}${schedule?'<small>'+schedule+'</small>':''}${remove&&p.manual?btn('seatLink:'+e.code+':'+p.id,'連結會員','','link'):''}</div><span>${p.free?'免收':cash(e.fee*C.party(p))}</span>${fee}${remove&&!p.waiting&&!p.paid?ib('remove:'+e.code+':'+p.id,'close','移除 '+p.name):''}</div>`
 }
 function metrics(items){return `<div class="metrics">${items.map(([t,n])=>`<div><span>${t}</span><strong>${n}</strong></div>`).join('')}</div>`}
-function report(){
- return db.reports[focus.slice(0,7)]||C.monthReport(C.upgrade(C.fresh()),focus.slice(0,7))
+const monthlyReport=venueReportTools(C.categories)
+let reportCompareMonth=''
+function report(selected=focus.slice(0,7)){
+ return db.reports[selected]||C.monthReport(C.upgrade(C.fresh()),selected)
+}
+function reportSelection(r=report()){
+ const choice=monthlyReport.selection(db.reports,r,reportCompareMonth)
+ return {...choice,prior:choice.selected?report(choice.selected):null}
+}
+function reportComparisonPanel(r){
+ const {months,selected,prior}=reportSelection(r)
+ const value=n=>Number.isSafeInteger(n)?cash(n):'—',delta=n=>n===null?'—':n>0?'+'+cash(n):n<0?'−'+cash(-n):cash(0)
+ return `<section class="panel reportCompare"><div class="split reportCompareHead"><div><h3>月份收支比較</h3><p class="hint">以選定月份對照較早月份；僅統計小屋入場費與支出，外送另計。</p></div><div class="inline">${months.length?`<label class="field"><span>比較月份</span><select id="reportCompare" aria-label="比較月份">${opts(months,selected)}</select></label>`:''}${btn('exportPublicReport','下載公開月報 CSV','','outline small')}</div></div>
+ ${prior?`<table class="reportCompareTable" aria-label="公開月份收支比較"><thead><tr><th scope="col">項目</th><th scope="col">${h(r.month)}</th><th scope="col">${h(prior.month)}</th><th scope="col">差額</th></tr></thead><tbody>${monthlyReport.comparison(r,prior).map(x=>`<tr><th scope="row">${h(x.label)}</th><td>${value(x.current)}</td><td>${value(x.previous)}</td><td>${delta(x.difference)}</td></tr>`).join('')}</tbody></table>`:'<p class="hint">目前沒有可比較的更早月份，仍可下載選定月份。</p>'}
+ <p class="hint">差額＝選定月份減比較月份。CSV 包含選定及比較月份的整體收支和三類預算分配，不含個人付款紀錄或支出細項。</p></section>`
+}
+function exportPublicReport(){
+ const r=report(),{prior}=reportSelection(r)
+ download('小屋公開月報_'+r.month+(prior?'_對比_'+prior.month:'')+'.csv',monthlyReport.csv(r,prior),'text/csv;charset=utf-8')
 }
 function payments(){
  const es=onDay(focus),r=report(),[a,b]=r.ratios
@@ -164,7 +181,7 @@ function payments(){
  <h3>本月結餘</h3><div class="moneybig ${r.paid<r.spent?'danger':''}">${cash(r.net)}</div><div class="split"><span>本月實收入場費</span><b>${cash(r.paid)}</b></div><div class="split"><span>本月實際支出</span><b>${cash(r.spent)}</b></div>${db.admin?btn('expense','新增支出','plus','primary wide'):'<p class="hint">公開收支明細，僅屋主可編輯。</p>'}</section></div>`
  const rows=`<div class="ledgergrid"><section class="panel"><div class="split"><h3>支出明細</h3><small>${r.expenses.length} 筆</small></div>${r.expenses.map(x=>`<div class="ledgerrow"><i class="dot cat${x.cat}"></i><div><b>${h(x.label)}</b><small>${x.date} · ${C.categories[x.cat]}</small></div><strong>${cash(x.amount)}</strong>${db.admin?ib('expense:'+x.id,'edit','編輯支出'):''}</div>`).join('')||empty('本月尚無支出','receipt')}</section>
  <section class="panel"><div class="split"><h3>各場入場費</h3><small>實收 / 應收</small></div>${r.income.map(x=>`<div class="ledgerrow"><div><b>${h(x.title)}</b><small>${x.date} · ${x.count} 人 · 每人 ${cash(x.fee)}</small></div><strong>${cash(x.amount)} <small>/ ${cash(x.due)}</small></strong></div>`).join('')||empty('本月尚無活動')}</section></div>`
- return head('收費管理','信義桌遊小屋 · 每月收支公開給會員查看。',datePicker())+duesPanel()+summary+rows+readLedger+
+ return head('收費管理','信義桌遊小屋 · 每月收支公開給會員查看。',datePicker())+duesPanel()+summary+reportComparisonPanel(r)+rows+readLedger+
  (db.admin?`<div class="split section-title paytitle"><h2>${dateText(focus)} 收費名單</h2><div class="inline">${btn('unpaid',feeFilter?'顯示全部':'只看未收費','filter',feeFilter?'primary small':'outline small')}${btn('export','匯出本月','','outline small')}</div></div>
  <div class="paymentgrid">${es.map(e=>`<section class="panel"><div class="split"><h3>${h(e.title)}</h3>${btn('detail:'+e.code,'新增成員','plus','link')}</div><p>${C.span(e,' – ')} · ${C.seats(e)} 人 · 實收 ${cash(sums([e]).paid)}</p>${e.people.filter(p=>!feeFilter||(!p.free&&!p.paid&&e.fee)).map(p=>payRow(e,p)).join('')||empty(feeFilter?'沒有待收款項':'尚無報名','user')}</section>`).join('')||empty('當天沒有活動。','calendar',btn('new','新增活動','plus','primary'))}</div>`:'')
 }
@@ -797,6 +814,7 @@ async function action(act,el){
  case 'leave':if(confirm('要取消這次報名嗎？')){await update({type:'leave',code:id});close();notice('已取消報名。')}break
  case 'cancelEvent':if(confirm('取消後會從活動及場地清單移除，確定嗎？')){await update({type:'cancelEvent',code:id});close();notice('活動已取消。')}break
  case 'unpaid':feeFilter=!feeFilter;render();break
+ case 'exportPublicReport':exportPublicReport();break
  case 'export':downloadCSV();break
  case 'chat':openChat();break
  
@@ -886,6 +904,7 @@ document.addEventListener('change',ev=>{const f=ev.target.form;if(f?.id==='event
 document.addEventListener('change',ev=>{if(ev.target.matches('[data-pick]'))syncPicks(ev.target.form)})
 document.addEventListener('change',ev=>guard(async()=>{
  const el=ev.target,v=el.value
+ if(el.id==='reportCompare'){reportCompareMonth=v;render();$('#reportCompare')?.focus();return}
  if(el.id==='focus'||el.id==='recent'){if(C.validDate(v))goto(page,v)}
  if(el.id==='trial'||el.id==='persona'){switchPerson(v,el.id==='persona');return}
  if(el.dataset.role){
