@@ -767,7 +767,7 @@ async function ingest(file,text=''){
     }
    }
    // The full text also holds the address and card, so the production site sends only the parsed order.
-   const id=await update(HOSTED?{type:'manual',order:C.R.parse(text),fromPDF:!!file}:{type:'receipt',text})
+   const id=await update(HOSTED?{type:'manual',order:C.R.parse(text),fromPDF:true}:{type:'receipt',text})
    finish(id)
  }catch(e){
    const why=/[\u3400-\u9fff]/.test(e.message)?e.message:'無法讀取這份 PDF。請確認檔案可開啟、含有文字且未加密。'
@@ -961,7 +961,16 @@ async function submit(form,submitter){
  case 'rename':await update({type:'rename',orderId:form.dataset.order,i:+form.dataset.index,name:v.name});close();break
  case 'manual':{
   const items=data.getAll('diner').map((name,i)=>({name,label:data.getAll('label')[i],qty:1,amount:Math.round(100*data.getAll('amount')[i])}))
-  const id=await update({type:'manual',order:{shop:v.shop,date:v.date,clock:v.clock,items,fees:[{label:'共同費用',amount:Math.round(100*v.fees)},{label:'折抵',amount:-Math.round(100*v.discount)}].filter(f=>f.amount)}});goto(3,v.date);matchDiners(order(id));break
+  const payload={type:'manual',order:{shop:v.shop,date:v.date,clock:v.clock,items,fees:[{label:'共同費用',amount:Math.round(100*v.fees)},{label:'折抵',amount:-Math.round(100*v.discount)}].filter(f=>f.amount)}}
+  let id
+  try{id=await update(payload)}
+  catch(e){
+    if(e.message!==C.manualOrderConflict)throw e
+    const amount=items.reduce((n,x)=>n+x.amount,0)+payload.order.fees.reduce((n,x)=>n+x.amount,0)
+    if(!confirm(e.message+'\n'+v.date+' '+v.clock+' · '+v.shop+' · '+cash(amount)+'\n點餐人：'+[...new Set(items.map(x=>x.name))].join('、')+'\n確認是不同的訂單才繼續；取消則不會新增。'))return
+    id=await update({...payload,separateManual:true})
+  }
+  goto(3,v.date);matchDiners(order(id));break
  }
  case 'login':adminKey=v.key;sessionStorage.setItem('tableday-admin',v.key);await start();break
  }
