@@ -273,6 +273,27 @@ async function history(env,me,month){
   return {bills:D.bills(old,m),records:me.owner||D.rights(m.role).paymentRead?D.paymentRecords(old):[]}
 }
 const plainState=({seen,closed,archivedBefore,reopened,...rest})=>rest
+// Monthly copy in KV, apart from the database. The schedule runs daily, so a failed month is retried the next day.
+const SAVED='monthly/',KEEP=400*86400
+const savedList=async env=>(await env.BACKUPS.list({prefix:SAVED})).keys.map(k=>({month:k.name.slice(SAVED.length),...k.metadata})).sort((a,b)=>b.month.localeCompare(a.month))
+async function monthlyBackup(env,now=Date.now()){
+  if(!env.BACKUPS)throw Error('BACKUPS is not configured')
+  const month=D.day().slice(0,7)
+  if((await savedList(env)).some(b=>b.month===month))return null
+  const [head,meta,...parts]=await ready(env,()=>env.DB.batch(['SELECT revision FROM ledger WHERE id=1','SELECT key,value FROM meta',...LOADS_ALL].map(q=>env.DB.prepare(q))))
+  // Nothing has been saved on this site yet.
+  if(!head.results.length||!meta.results.length)return null
+  // Rows already hold JSON, so they are joined as text: parsing years of records could exceed the CPU limit.
+  const lists=new Map(TABLES.map(([t])=>[t,[]]))
+  for(const part of parts)for(const r of part.results)lists.get(r.t).push(r.data)
+  const keep=new Set(Object.keys(plainState(Object.fromEntries(meta.results.map(r=>[r.key,1])))))
+  const state=[...meta.results.filter(r=>keep.has(r.key)).map(r=>JSON.stringify(r.key)+':'+r.value),...TABLES.map(([t,field])=>JSON.stringify(field)+':['+lists.get(t).join(',')+']')]
+  const text='{"format":"tableday-backup","version":1,"exported":'+JSON.stringify(new Date(now).toISOString())+',"state":{'+state.join(',')+'}}'
+  const info={at:now,members:lists.get('members').length,events:lists.get('events').length,orders:lists.get('orders').length}
+  await env.BACKUPS.put(SAVED+month,text,{metadata:info,expirationTtl:KEEP})
+  await auditRow(env,{id:'system',name:'系統',action:'自動備份',target:month+' · '+info.members+' 位會員 · '+info.events+' 場活動'}).run()
+  return month
+}
 // Accepts a site backup, a self-hosted club.json, or the older plain export of a full ledger.
 function readBackup(input){
   let s=input?.format==='tableday-backup'?input.state:typeof input?.data==='string'?JSON.parse(input.data):input
@@ -368,6 +389,14 @@ async function admin(req,env,a){
     const state=await txn(env,s=>({value:plainState(s),audit:log('下載備份')}),true)
     return reply({format:'tableday-backup',version:1,exported:new Date(now).toISOString(),state})
   }
+  case 'savedBackups':return reply({on:!!env.BACKUPS,list:env.BACKUPS?await savedList(env):[]})
+  case 'savedBackup':{
+    if(typeof a.month!=='string'||!/^\d{4}-\d\d$/.test(a.month))refuse('月份不正確。')
+    const text=await env.BACKUPS?.get(SAVED+a.month)
+    if(!text)refuse('找不到這份備份，請重新整理。',404)
+    await auditRow(env,{...OWNER,action:'下載自動備份',target:a.month}).run()
+    return new Response(text,{headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}})
+  }
   case 'restore':{
     const next=readBackup(a.backup)
     const value=await txn(env,s=>{
@@ -384,6 +413,8 @@ async function admin(req,env,a){
 
 const notFound='<!doctype html><html lang="zh-Hant"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>找不到頁面｜揪一桌</title><link rel="stylesheet" href="/site.css"><main class="wrap onboarding"><section class="panel"><h2>找不到這個頁面</h2><p>網址可能已變更。</p><p><a href="/">回到首頁</a></p></section></main></html>'
 export default {
+  // A thrown error marks the run as failed in the Cloudflare dashboard.
+  async scheduled(_event,env){await monthlyBackup(env)},
   async fetch(req,env){
     const url=new URL(req.url),path=url.pathname
     env={...env,PDF_ON_WEB:true,LINE_TEST_USER_ID:'',isSuspended:user=>suspended(env,user)}

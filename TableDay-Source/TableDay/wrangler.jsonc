@@ -11,5 +11,9 @@
     // D1 資料庫 tableday（亞太區）。ID 不是機密。改用其他帳號時換成該帳號的 Database ID。
     { "binding": "DB", "database_name": "tableday", "database_id": "9fccf059-54cb-4b2d-9729-369d5d45fea9" }
   ],
+  // 每月自動備份的存放處，與資料庫分開。
+  "kv_namespaces": [{ "binding": "BACKUPS", "id": "b26d2d52ab4943ce8f4fa4e5f4d57164" }],
+  // 每天台北時間 03:17 檢查，當月尚未備份才執行。
+  "triggers": { "crons": ["17 19 * * *"] },
   "observability": { "enabled": true }
 }

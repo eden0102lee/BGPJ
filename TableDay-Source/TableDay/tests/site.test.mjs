@@ -278,3 +278,39 @@ site('settled history is stored away without changing reports, bills or backups,
   assert.equal((await owner.club({type:'load'})).data.events.length,2)
   assert.equal((await owner.club({type:'save',event:{...event,date:C.plus(old,1)}})).status,C.plus(old,1).slice(0,7)===month?200:400)
 })
+
+function kv(){
+  const data=new Map()
+  return {data,async get(k){return data.get(k)?.text??null},async put(k,text,o){data.set(k,{text,...o})},
+    async list({prefix}){return {keys:[...data].filter(([k])=>k.startsWith(prefix)).map(([name,v])=>({name,metadata:v.metadata}))}}}
+}
+site('the schedule stores one backup a month that restores like a manual one',async()=>{
+  const {env,owner,join}=await open({BACKUPS:kv()}),amy=await join('小晴','amy')
+  const code=(await owner.club({type:'save',event})).data.result
+  await amy.club({type:'join',code})
+  await app.scheduled({},env)
+  const month=C.day().slice(0,7),{list,on}=(await owner.admin({type:'savedBackups'})).data
+  assert.equal(on,true);assert.deepEqual(list.map(b=>[b.month,b.members,b.events]),[[month,1,1]])
+  const saved=(await owner.admin({type:'savedBackup',month})).data,manual=(await owner.admin({type:'backup'})).data
+  assert.deepEqual(saved.state,manual.state);assert.equal(JSON.stringify(saved).includes(proof(2)),false)
+  assert.ok(env.BACKUPS.data.get('monthly/'+month).expirationTtl>365*86400)
+  // Later runs in the same month keep the first copy.
+  await owner.club({type:'save',event:{...event,date:future(4)}});await app.scheduled({},env)
+  assert.equal((await owner.admin({type:'savedBackup',month})).data.state.events.length,1)
+  assert.equal((await owner.admin({type:'audit',q:'自動備份'})).data.rows.filter(r=>r.action==='自動備份').length,1)
+  const b=await open()
+  assert.deepEqual((await b.owner.admin({type:'restore',backup:saved})).data,{members:1,events:1,orders:0})
+  for(const type of ['savedBackups','savedBackup'])assert.equal((await amy.admin({type,month})).status,403)
+  assert.equal((await owner.admin({type:'savedBackup',month:'../x'})).status,400)
+  assert.equal((await owner.admin({type:'savedBackup',month:'2001-01'})).status,404)
+})
+site('a failed backup is retried, and an empty site is skipped',async()=>{
+  const empty={DB:await openDatabase(),BACKUPS:kv()}
+  await app.scheduled({},empty);assert.equal(empty.BACKUPS.data.size,0)
+  const store=kv(),{env,owner}=await open({BACKUPS:store}),put=store.put
+  await owner.club({type:'save',event})
+  store.put=async()=>{throw Error('KV down')}
+  await assert.rejects(app.scheduled({},env),/KV down/)
+  store.put=put;await app.scheduled({},env);assert.equal(store.data.size,1)
+  await assert.rejects(app.scheduled({},{DB:env.DB}),/not configured/)
+})

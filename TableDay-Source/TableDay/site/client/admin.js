@@ -5,7 +5,7 @@ const h=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt
 const btn=(act,label,style='outline small',extra='')=>`<button type="button" class="btn ${style}" data-act="${act}" ${extra}>${label}</button>`
 const empty=t=>`<p class="void">${t}</p>`
 const sections=[['home','總覽','grid'],['members','會員','users'],['events','活動','calendar'],['money','帳款','wallet'],['audit','操作紀錄','list'],['system','系統','filter']]
-let db,sys,tab='home',find={members:'',events:'',audit:''},eventFilter='upcoming',log=null,busy=false,timer,opener
+let db,sys,tab='home',find={members:'',events:'',audit:''},eventFilter='upcoming',log=null,saved=null,busy=false,timer,opener
 const sum=(rows,key='amount')=>rows.reduce((n,r)=>n+r[key],0)
 const claims=()=>db.claims.filter(c=>c.state==='pending')
 const proposals=()=>db.proposals.filter(p=>p.state==='pending')
@@ -86,11 +86,16 @@ const pages={
   system(){
     const s=sys.system,state=(on,yes,no)=>`<span class="tag ${on?'open':''}">${on?yes:no}</span>`
     return heading('系統')+`<div class="officeflow"><section class="panel"><h2>資料庫</h2><dl><div><dt>已用空間</dt><dd>${s.size?(s.size/1048576).toFixed(2)+' / 500 MB':'無法取得'}</dd></div><div><dt>會員 / 活動 / 外送單</dt><dd>${db.members.length} / ${s.events} / ${s.orders}</dd></div><div><dt>累計變更</dt><dd>${s.revision} 次</dd></div><div><dt>建立時間</dt><dd>${stampTime(s.created)}</dd></div></dl></section>
-    <section class="panel"><h2>備份與還原</h2><p>備份包含會員、活動、帳款與外送資料，不含密碼。請存放在安全的地方，建議每月下載一次。</p><div class="inline">${btn('backup','下載備份','primary')}<label class="btn outline">從檔案還原<input class="sr" type="file" id="restore" accept=".json,application/json"></label></div><p class="hint">可匯入本站備份，或舊版伺服器的 club.json。會員需使用啟用連結設定帳號。</p></section>
+    <section class="panel"><h2>備份與還原</h2><p>備份包含會員、活動、帳款與外送資料，不含密碼。網站每月自動備份一次，保留約 13 個月。下載的檔案請妥善保存。</p>${savedBackups()}<div class="inline">${btn('backup','下載目前資料','primary')}<label class="btn outline">從檔案還原<input class="sr" type="file" id="restore" accept=".json,application/json"></label></div><p class="hint">可匯入本站備份，或舊版伺服器的 club.json。會員需使用啟用連結設定帳號。</p></section>
     <section class="panel"><h2>帳目封存</h2><p>三個月前且已結清的活動與外送單會自動封存，讓網站維持速度。未繳款項不會封存，月報不受影響。目前已封存 ${s.archived} 筆。</p>${db.closedMonths.length?`<div class="inline"><select id="closedMonth" aria-label="已封存的月份">${db.closedMonths.map(m=>`<option>${m}</option>`).join('')}</select>${btn('reopen','重新開啟 7 天','outline')}</div><p class="hint">需要更正舊帳時，可暫時重新開啟該月份。</p>`:''}</section>
     <section class="panel"><h2>LINE</h2><dl><div><dt>會員登入</dt><dd>${state(s.lineLogin,'已設定','未設定')}</dd></div><div><dt>私訊助手</dt><dd>${state(s.lineChat,'已設定','未設定')}</dd></div><div><dt>屋主私訊審核</dt><dd>${state(s.lineOwner,'已指定','未指定')}</dd></div></dl><p class="hint">Callback URL</p><code>${h(s.callback)}</code><p class="hint">Webhook URL</p><code>${h(s.webhook)}</code></section>
     <section class="panel"><h2>邀請連結</h2><p>持有連結的人都能註冊。若連結外流，請更換，已加入的會員不受影響。</p><div class="inline">${btn('invite','查看連結','outline')}${btn('rotate','更換連結','outline')}</div></section></div>`
   }
+}
+function savedBackups(){
+  if(!saved)return '<p class="hint">正在讀取自動備份…</p>'
+  if(!saved.on)return '<p class="hint">尚未設定自動備份的儲存空間。</p>'
+  return saved.list.length?table(['月份','備份時間','內容',''],saved.list.map(b=>`<tr><td><b>${h(b.month)}</b></td><td class="when">${stampTime(b.at)}</td><td>${b.members} 位會員 · ${b.events} 場活動</td><td>${btn('savedBackup:'+b.month,'下載')}</td></tr>`).join('')):'<p class="hint">尚無自動備份。第一份會在網站有資料後的隔天凌晨建立。</p>'
 }
 function render(){
   const n={members:0,money:claims().length}
@@ -105,6 +110,7 @@ async function openTab(id){
   if(tab==='audit')log=null
   render();scrollTo(0,0)
   if(tab==='audit')await loadAudit()
+  if(tab==='system'){saved=await post('admin',{type:'savedBackups'});if(tab==='system')render()}
 }
 async function loadAudit(more=false){
   const q=find.audit,next=await post('admin',{type:'audit',q,...(more?{before:log.rows.at(-1).id}:{})})
@@ -156,6 +162,7 @@ const actions={
   },
   reject(id){editing=id;const c=db.claims.find(x=>x.id===id);show('退回申請',`<form id="reject"><p>${h(c.name)} · ${h(c.title)} · ${cash(c.amount)}</p><label class="field"><span>退回原因</span><textarea name="reason" rows="3" maxlength="150" required autofocus></textarea></label><button class="btn primary wide">退回</button></form>`)},
   async reopen(){const month=$('#closedMonth').value;if(confirm('重新開啟 '+month+' 的帳目 7 天？')){await post('admin',{type:'reopen',month});await refresh();notice('已重新開啟 '+month+'。')}},
+  async savedBackup(month){save('揪一桌自動備份_'+month+'.json',await post('admin',{type:'savedBackup',month}));notice('備份已下載。')},
   async backup(){save('揪一桌備份_'+C.day()+'.json',await post('admin',{type:'backup'}));await load();notice('備份已下載。')}
 }
 const forms={
