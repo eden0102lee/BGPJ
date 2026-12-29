@@ -1,5 +1,46 @@
 // Sign-in, registration and account settings for the production site. Runs before client/app.js.
 let siteStatus={},resetToken='',authNotice='',siteNotice=''
+// A short-lived, tab-scoped invitation context survives an ordinary refresh. Never
+// retain passwords, reset links or write invitation values to localStorage/URLs.
+const inviteContextKey='tableday-invitation-context',inviteContextTTL=10*60*1000
+let inviteContextStarted=false,inviteDeadline=0,inviteExpiryTimer
+const inviteShape=v=>typeof v==='string'&&/^[0-9a-f]{32}$/i.test(v)
+const inviteEvent=v=>typeof v==='string'&&/^\d{1,9}$/.test(v)?v:''
+function clearInviteContext(){
+  clearTimeout(inviteExpiryTimer);inviteDeadline=0
+  try{sessionStorage.removeItem(inviteContextKey)}catch{}
+}
+function expireInviteContext(){
+  clearInviteContext();invite='';initialEvent=''
+  authNotice='邀請暫存已到期，請重新開啟屋主原本的邀請連結。'
+}
+function scheduleInviteExpiry(){
+  clearTimeout(inviteExpiryTimer)
+  inviteExpiryTimer=setTimeout(()=>{if(inviteDeadline&&Date.now()>=inviteDeadline)expireInviteContext()},Math.max(0,inviteDeadline-Date.now()))
+}
+function beginInviteContext(){
+  if(resetToken){clearInviteContext();invite='';inviteContextStarted=true;return}
+  if(inviteContextStarted){
+    if(inviteDeadline&&Date.now()>=inviteDeadline)expireInviteContext()
+    return
+  }
+  inviteContextStarted=true
+  if(invite){
+    clearInviteContext()
+    if(!inviteShape(invite)){invite='';initialEvent='';authNotice='邀請連結格式不正確，請重新開啟屋主給你的連結。';return}
+    inviteDeadline=Date.now()+inviteContextTTL;scheduleInviteExpiry()
+    try{sessionStorage.setItem(inviteContextKey,JSON.stringify({invite,event:inviteEvent(initialEvent),expires:inviteDeadline}))}catch{}
+    return
+  }
+  // A new explicit destination wins over an unfinished invitation from this tab.
+  if(location.hash||location.search){clearInviteContext();return}
+  try{
+    const saved=JSON.parse(sessionStorage.getItem(inviteContextKey)||'null')
+    if(!saved)return
+    if(!inviteShape(saved.invite)||!Number.isFinite(saved.expires)||saved.expires<=Date.now()||saved.expires>Date.now()+inviteContextTTL){expireInviteContext();return}
+    invite=saved.invite;initialEvent=inviteEvent(saved.event);inviteDeadline=saved.expires;scheduleInviteExpiry()
+  }catch{clearInviteContext()}
+}
 const accountField=(value='',locked=false)=>field('帳號',input('username',value,'text','required maxlength="24" autocomplete="username" autocapitalize="none" spellcheck="false" '+(locked?'readonly':'placeholder="3 至 24 個英文字母或數字"')))
 const passwordFields=()=>field('密碼',input('password','','password','required minlength="10" maxlength="128" autocomplete="new-password"')+'<small>至少 10 個字元。</small>')+field('再輸入一次密碼',input('again','','password','required maxlength="128" autocomplete="new-password"'))
 const lineButton=label=>siteStatus.line?'<p class="or"><span>或</span></p>'+btn('lineSignIn',label,'line','outline wide'):''
@@ -13,11 +54,11 @@ function authPage(title,body){
 function loginPage(retry=false){
   authPage('登入',`<form id="siteLogin" class="stack-form">${field('帳號',input('username','','text','required autofocus maxlength="24" autocomplete="username" autocapitalize="none" spellcheck="false"'))}
   ${field('密碼',input('password','','password','required maxlength="128" autocomplete="current-password"'))}<button class="btn primary wide">登入</button></form>${lineButton('使用 LINE 登入')}
-  <details><summary>還沒有帳號，或忘記密碼？</summary><p class="hint">新朋友請開啟屋主給你的邀請連結註冊。忘記密碼或尚未啟用帳號時，請屋主產生登入連結，原有報名與帳單都會保留。</p>${btn('ownerSetup','屋主忘記密碼','','link')}</details>${retry?btn('retryAuth','重新讀取登入方式','refresh','outline wide'):''}`)
+  <p class="hint">新朋友請開啟屋主原本給你的邀請連結註冊。</p><details><summary>忘記密碼，或尚未啟用帳號？</summary><p class="hint">忘記密碼或尚未啟用帳號時，請屋主產生登入連結，原有報名與帳單都會保留。</p>${btn('ownerSetup','屋主忘記密碼','','link')}</details>${retry?btn('retryAuth','重新讀取登入方式','refresh','outline wide'):''}`)
 }
 function registerPage(){
   authPage('加入信義桌遊小屋',`<form id="siteRegister" class="stack-form">${field('顯示名稱',input('name','','text','required autofocus maxlength="40" autocomplete="nickname" placeholder="朋友認得出你的名字"'))}${accountField()}${passwordFields()}
-  <button class="btn primary wide">建立帳號並加入</button></form>${lineButton('使用 LINE 加入')}<p class="hint center">名稱會顯示給活動主辦人與屋主。</p>${btn('toLogin','已有帳號，直接登入','','link wide')}`)
+  <button class="btn primary wide">建立帳號並加入</button></form>${lineButton('使用 LINE 加入')}<p class="hint center">名稱會顯示給活動主辦人與屋主。若重新整理後無法繼續，請重新開啟原始邀請連結。</p>${btn('toLogin','已有帳號，直接登入','','link wide')}`)
 }
 function ownerPage(){
   authPage(siteStatus.owner?'重設屋主密碼':'設定屋主帳號',siteStatus.setup?`<p>${siteStatus.owner?'輸入管理金鑰後即可設定新的帳號密碼，其他裝置會登出。':'這是網站第一次啟用。請輸入部署時設定的 ADMIN_KEY，並建立屋主帳號。'}</p>
@@ -41,7 +82,7 @@ async function hostedRequest(a){
 async function enter(){
   live=await post('club',{type:'load'})
   // Cleared only once signed in: a visitor who is not still needs the invitation to register.
-  invite='';resetToken=''
+  clearInviteContext();invite='';resetToken=''
   const wanted=Number(hash.get('page'))
   history.replaceState(null,'','/')
   finishLogin()
@@ -50,8 +91,9 @@ async function enter(){
 }
 async function hostedStart(){
   resetToken=hash.get('reset')||'';siteNotice=hash.get('notice')||''
+  beginInviteContext()
   // Links carry one-time secrets, so keep them out of the address bar and history.
-  if(location.hash)history.replaceState(null,'','/')
+  if(location.hash||query.has('invite'))history.replaceState(null,'','/')
   if(!resetToken){
     try{return await enter()}
     catch(e){if(e.status!==401){authNotice=e.message}}
@@ -67,7 +109,7 @@ async function hostedStart(){
       authNotice=e.message
       return authPage('暫時無法驗證邀請連結',`<p>已保留邀請連結；網路恢復後可在此重新驗證，不需再向屋主索取連結。</p>${btn('retryAuth','重新驗證邀請','refresh','primary wide')}${btn('toLogin','已有帳號，直接登入','','link wide')}`)
     }
-    invite='';authNotice||='邀請連結已失效，請向屋主索取新的連結。'
+    clearInviteContext();invite='';initialEvent='';authNotice||='邀請連結已失效，請向屋主索取新的連結。'
   }
   loginPage()
 }
@@ -80,7 +122,7 @@ function hostedAccount(){
   ${!db.admin&&me.kind!=='line'&&db.lineEnabled?btn('lineBind','連結 LINE','line','outline wide'):''}${me.kind==='line'&&a.password?btn('lineUnlink','解除 LINE 連結','','outline wide'):''}
   ${btn('siteLogoutOthers','登出其他裝置','','outline wide')}${btn('siteLogout','登出','','link danger wide')}`)
 }
-const goLine=async bind=>{const wanted=Number(hash.get('page'));location.assign((await post('auth/line',{bind,invite,event:initialEvent,page:[3,5].includes(wanted)?wanted:0})).url)}
+const goLine=async bind=>{if(!bind&&invite&&(!inviteDeadline||Date.now()>=inviteDeadline)){expireInviteContext();loginPage();return}const wanted=Number(hash.get('page'));location.assign((await post('auth/line',{bind,invite,event:initialEvent,page:[3,5].includes(wanted)?wanted:0})).url)}
 // Months stored away by the server are fetched only when someone asks for them.
 async function historyBox(month=db.closedMonths[0]){
   const {bills,records}=await post('club',{type:'history',month})
@@ -100,7 +142,7 @@ async function signOut(){
   await post('auth/logout')
   // Clear the local view before making any optional sign-in metadata request.
   db=live=raw=null
-  invite=initialEvent=resetToken=siteNotice=authNotice=''
+  clearInviteContext();invite=initialEvent=resetToken=siteNotice=authNotice=''
   for(const key of ['invite','event','page','reset','notice'])hash.delete(key)
   page=0;focus=day();month=focus.slice(0,7);filter='全部';q='';showSearch=more=false
   reviewPane='';wishPane='all';feeFilter=''
@@ -120,7 +162,7 @@ async function hostedAction(key,id){
     if(confirm('解除後需以帳號密碼登入，LINE 私訊也不再對應到這個會員。確定解除嗎？')){await post('auth/unlinkLine');live=await post('club',{type:'load'});finishLogin();notice('已解除 LINE 連結。')}
     return true
   case 'retryAuth':await hostedStart();return true
-  case 'toLogin':invite='';loginPage();return true
+  case 'toLogin':clearInviteContext();invite='';loginPage();return true
   case 'ownerSetup':ownerPage();return true
   case 'siteLogout':await signOut();return true
   case 'siteLogoutOthers':await post('auth/logoutOthers');close();notice('其他裝置已登出。');return true
@@ -136,7 +178,14 @@ async function hostedSubmit(id,v){
   const busy=$('#'+id+' button.primary'),label=busy?.textContent
   const steps={
     async siteLogin(){await post('auth/login',{username:v.username,proof:await proofFor(v.username,v.password)});await enter()},
-    async siteRegister(){await post('auth/register',{invite,name:v.name,username:v.username,...await newPassword(v)});await enter();notice('歡迎加入，'+db.me.name+'！')},
+    async siteRegister(){
+      if(!invite||!inviteDeadline||Date.now()>=inviteDeadline){expireInviteContext();loginPage();return}
+      const password=await newPassword(v)
+      if(Date.now()>=inviteDeadline){expireInviteContext();loginPage();return}
+      try{await post('auth/register',{invite,name:v.name,username:v.username,...password})}
+      catch(e){if(e.status===403){clearInviteContext();invite='';initialEvent='';authNotice=e.message;loginPage();return}throw e}
+      clearInviteContext();invite='';await enter();notice('歡迎加入，'+db.me.name+'！')
+    },
     async siteOwner(){await post('auth/owner',{key:v.key,username:v.username,...await newPassword(v)});await enter()},
     async siteReset(){await post('auth/reset',{token:resetToken,username:v.username,...await newPassword(v)});await enter();notice('已設定完成並登入。')},
     async siteName(){await update({type:'profile',name:v.name});close();notice('已更新名稱。')},

@@ -147,7 +147,7 @@ test('player eligibility, party capacity and pending payment controls remain con
  q.run('db=view;detail("'+code+'")')
  assert.match(q.dialog(),/待核銷/)
  assert.match(q.dialog(),/id="partySize"[^>]* disabled/)
- assert.doesNotMatch(q.dialog(),/取消報名/)
+ assert.doesNotMatch(q.dialog(),/data-act="leave:/) // guidance may mention cancellation, but the action stays unavailable
  as(guest,{type:'review',kind:'claim',id:claim,decision:'withdrawn'})
  as(guest,{type:'attend',code,extra:0})
  as(supervisor,{type:'waitApprove',code,person:waitId})
