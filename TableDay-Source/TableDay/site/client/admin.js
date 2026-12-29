@@ -12,6 +12,7 @@ const proposals=()=>db.proposals.filter(p=>p.state==='pending')
 const kinds={line:'LINE',web:'網站'}
 const account=id=>sys.accounts.find(a=>a.id===id)||{}
 const devices=id=>sys.sessions.find(a=>a.id===id)||{n:0,seen:0}
+const lineEligible=d=>db.members.some(m=>m.id===d.id&&m.kind==='line')&&account(d.id).status!=='suspended'
 function notice(text){toast.textContent=text;toast.classList.add('show');clearTimeout(timer);timer=setTimeout(()=>toast.classList.remove('show'),3500)}
 function problem(e){
   if(e.status===401)return location.assign('/')
@@ -72,12 +73,13 @@ const pages={
       <td>${e.cancelled?'':`<a class="btn outline small" href="/#event=${e.code}">開啟</a>`}</td></tr>`}).join('')+stored.slice(0,200).map(x=>`<tr><td><b>${h(x.title)}</b><small>#${x.code}</small></td><td class="when">${dateText(x.date)}<small>${x.date.slice(0,4)} 年</small></td><td>—</td><td>${x.count}</td><td class="num">${cash(x.amount)}<small>/ ${cash(x.due)}</small></td><td><span class="tag">已封存</span></td><td></td></tr>`).join(''),'沒有符合的活動。')}</section>${rows.length>200?'<p class="hint">僅顯示前 200 場，請用搜尋縮小範圍。</p>':''}`
   },
   money(){
-    const open=claims(),loose=db.unlinkedDues
+    const open=claims(),loose=db.unlinkedDues,lineList=db.dues.filter(lineEligible)
     return heading('帳款','<a class="btn outline" href="/#page=2">預算與支出</a>')+`<section class="panel"><div class="split"><h2>待確認收款</h2>${open.length?`<b class="sumline">已選 <span data-count>0</span> 筆 · <span data-sum>${cash(0)}</span></b>`:''}</div>
     ${open.length?`<form id="approve">${table(['<span class="sr">選取</span>','會員','項目','付款方式','金額',''],open.map(c=>`<tr><td><input type="checkbox" name="pick" value="${c.id}" data-amount="${c.amount}" aria-label="選取 ${h(c.name)} ${h(c.title)}"></td><td><b>${h(c.name)}</b><small>${h(c.sent)}</small></td><td class="grow">${h(c.title)}<small>${c.date} · ${h(c.kind)}${c.count>1?' · '+c.count+' 人':''}</small></td><td>${h(c.method)}${c.memo?'<small>'+h(c.memo)+'</small>':''}</td><td class="num">${cash(c.amount)}</td><td>${btn('reject:'+c.id,'退回')}</td></tr>`).join(''))}
     <div class="formfoot"><p class="hint">請先核對實際收到的款項再確認。</p><button class="btn primary" disabled>確認已收款</button></div></form>`:empty('目前沒有待確認的款項。')}</section>
-    <section class="panel"><div class="split"><h2>未繳款項</h2>${db.dues.length>1?btn('remind:all','提醒全部 '+db.dues.length+' 人'):''}</div>
-    ${table(['會員','筆數','待付合計','上次提醒',''],db.dues.map(d=>`<tr><td class="grow"><b>${h(d.name)}</b><small>${C.ref(d.id)}</small></td><td>${d.rows.length}</td><td class="num">${cash(d.total)}</td><td class="when">${h(d.reminded)||'—'}</td><td>${btn('bills:'+d.id,'明細')} ${btn('remind:'+d.id,'提醒')}</td></tr>`).join(''),'會員都已繳清或送出核銷。')}
+    <section class="panel"><div class="split"><h2>未繳款項</h2>${db.dues.length>1?btn('remind:all','網頁提醒全部 '+db.dues.length+' 人'):''} ${sys.system.linePush&&lineList.length>1?btn('lineReminder:all','LINE 提醒全部 '+lineList.length+' 人'):''}</div>
+    <p class="hint">${sys.system.linePush?'LINE 僅發給已綁定會員，24 小時內最多一則。':'LINE 主動提醒尚未啟用；可繼續使用網頁提醒。'}</p>
+    ${table(['會員','筆數','待付合計','上次提醒',''],db.dues.map(d=>`<tr><td class="grow"><b>${h(d.name)}</b><small>${C.ref(d.id)}</small></td><td>${d.rows.length}</td><td class="num">${cash(d.total)}</td><td class="when">${h(d.reminded)||'—'}</td><td>${btn('bills:'+d.id,'明細')} ${btn('remind:'+d.id,'網頁提醒')} ${sys.system.linePush&&lineEligible(d)?btn('lineReminder:'+d.id,'LINE 提醒'):''}</td></tr>`).join(''),'會員都已繳清或送出核銷。')}
     ${loose.length?`<details><summary>另有 ${loose.length} 筆未連結會員，合計 ${cash(sum(loose))}</summary>${table(['姓名','項目','金額'],loose.map(r=>`<tr><td>${h(r.name)}</td><td class="grow">${h(r.title)}<small>${r.date} · ${r.kind}</small></td><td class="num">${cash(r.amount)}</td></tr>`).join(''))}</details>`:''}</section>`
   },
   audit(){
@@ -88,7 +90,7 @@ const pages={
     return heading('系統')+`<div class="officeflow"><section class="panel"><h2>資料庫</h2><dl><div><dt>已用空間</dt><dd>${s.size?(s.size/1048576).toFixed(2)+' / 500 MB':'無法取得'}</dd></div><div><dt>會員 / 活動 / 外送單</dt><dd>${db.members.length} / ${s.events} / ${s.orders}</dd></div><div><dt>累計變更</dt><dd>${s.revision} 次</dd></div><div><dt>建立時間</dt><dd>${stampTime(s.created)}</dd></div></dl></section>
     <section class="panel"><h2>備份與還原</h2><p>備份包含會員、活動、帳款與外送資料，不含密碼。網站每月自動備份一次，保留約 13 個月。下載的檔案請妥善保存。</p>${savedBackups()}<div class="inline">${btn('backup','下載目前資料','primary')}<label class="btn outline">從檔案還原<input class="sr" type="file" id="restore" accept=".json,application/json"></label></div><p class="hint">可匯入本站備份，或舊版伺服器的 club.json。會員需使用啟用連結設定帳號。</p></section>
     <section class="panel"><h2>帳目封存</h2><p>三個月前且已結清的活動與外送單會自動封存，讓網站維持速度。未繳款項不會封存，月報不受影響。目前已封存 ${s.archived} 筆。</p>${db.closedMonths.length?`<div class="inline"><select id="closedMonth" aria-label="已封存的月份">${db.closedMonths.map(m=>`<option>${m}</option>`).join('')}</select>${btn('reopen','重新開啟 7 天','outline')}</div><p class="hint">需要更正舊帳時，可暫時重新開啟該月份。</p>`:''}</section>
-    <section class="panel"><h2>LINE</h2><dl><div><dt>會員登入</dt><dd>${state(s.lineLogin,'已設定','未設定')}</dd></div><div><dt>私訊助手</dt><dd>${state(s.lineChat,'已設定','未設定')}</dd></div><div><dt>屋主私訊審核</dt><dd>${state(s.lineOwner,'已指定','未指定')}</dd></div></dl><p class="hint">Callback URL</p><code>${h(s.callback)}</code><p class="hint">Webhook URL</p><code>${h(s.webhook)}</code></section>
+    <section class="panel"><h2>LINE</h2><dl><div><dt>會員登入</dt><dd>${state(s.lineLogin,'已設定','未設定')}</dd></div><div><dt>私訊助手</dt><dd>${state(s.lineChat,'已設定','未設定')}</dd></div><div><dt>LINE 主動未繳提醒</dt><dd>${state(s.linePush,'已啟用','未啟用')}</dd></div><div><dt>屋主私訊審核</dt><dd>${state(s.lineOwner,'已指定','未指定')}</dd></div></dl><p class="hint">Callback URL</p><code>${h(s.callback)}</code><p class="hint">Webhook URL</p><code>${h(s.webhook)}</code></section>
     <section class="panel"><h2>邀請連結</h2><p>持有連結的人都能註冊。若連結外流，請更換，已加入的會員不受影響。</p><div class="inline">${btn('invite','查看連結','outline')}${btn('rotate','更換連結','outline')}</div></section></div>`
   }
 }
@@ -159,6 +161,21 @@ const actions={
   async remind(id){
     const list=db.dues.filter(d=>id==='all'||d.id===id)
     if(list.length&&confirm('提醒 '+(list.length>1?list.length+' 位會員':list[0].name)+'，合計 '+cash(sum(list,'total'))+'？\n會員開啟網站時會看到，不會傳送 LINE 訊息。')){await post('club',{type:'remind',members:list.map(d=>d.id)});await refresh();notice('已提醒。')}
+  },
+  async lineReminder(id){
+    const list=db.dues.filter(d=>(id==='all'||d.id===id)&&lineEligible(d))
+    if(!list.length||!confirm('透過 LINE 私訊提醒 '+list.length+' 位會員，畫面合計 '+cash(sum(list,'total'))+'？\n伺服器送出前會重查未繳款，每位至多一則，將使用官方帳號推播額度，已送核銷及已收款不會通知。'))return
+    // One member per request keeps the free Workers/D1 execution budget bounded.
+    const results=[]
+    for(const d of list){
+      try{const r=await post('admin',{type:'lineReminder',id:d.id});results.push([d.name,r.status,r.reason])}
+      catch(e){if(e.status===401)throw e;results.push([d.name,'error','暫時無法確認結果，請重新整理後再試'])}
+    }
+    await refresh()
+    const count=results.filter(r=>r[1]==='accepted').length
+    show('LINE 提醒結果',`<p>已被 LINE 接受 ${count} / ${results.length} 位。不代表會員一定已收到。</p>`+
+      table(['會員','結果'],results.map(([name,st,reason])=>`<tr><td>${h(name)}</td><td>${h(reason)}</td></tr>`).join(''))+
+      '<p class="hint">未成功時可先用網頁提醒，或依結果處理後再試。</p>')
   },
   reject(id){editing=id;const c=db.claims.find(x=>x.id===id);show('退回申請',`<form id="reject"><p>${h(c.name)} · ${h(c.title)} · ${cash(c.amount)}</p><label class="field"><span>退回原因</span><textarea name="reason" rows="3" maxlength="150" required autofocus></textarea></label><button class="btn primary wide">退回</button></form>`)},
   async reopen(){const month=$('#closedMonth').value;if(confirm('重新開啟 '+month+' 的帳目 7 天？')){await post('admin',{type:'reopen',month});await refresh();notice('已重新開啟 '+month+'。')}},
