@@ -1001,14 +1001,15 @@ async function submit(form,submitter){
      // Only known rejected mutations may trigger a read. Never retry an uncertain write.
      const message=String(e.message||''),capacity=/^(這場活動(已額滿|已截止|已結束)，目前無法報名。|只剩 \d+ 個名額，請減少同行人數。|名額不足，請減少同行人數。|活動已截止或結束。)$/.test(message)
      const changed=message===attendanceConflict
-     if((e.status===undefined||e.status===400)&&(changed||capacity)){
+     const paymentLocked=type==='attend'&&message==='已收款或待核銷，無法調整同行人數。'&&(e.status===400||!HOSTED&&e.status===undefined)
+     if((e.status===undefined||e.status===400)&&(changed||capacity||paymentLocked)){
        const current=db
        try{
          if(raw)restore()
          else{const latest=await request({type:'load'});if(db!==current)return;db=live=latest;if(HOSTED)setNetworkStale(false)}
        }catch(readError){if(db!==current)return;throw Error('未能讀取最新報名狀態。原草稿仍保留，請確認網路後重新開啟活動，再核對是否送出。')}
        render()
-       detail(code,{draft,prefill:capacity&&type==='join',message:changed?'其他裝置的報名資料已更新。以下已載入最新資料，請重新核對。':'活動名額或報名狀態已更新，請確認最新狀態。'})
+       detail(code,{draft,prefill:capacity&&type==='join',message:changed?'其他裝置的報名資料已更新。以下已載入最新資料，請重新核對。':paymentLocked?'付款核銷狀態已更新。已載入最新報名人數與費用，請重新核對。':'活動名額或報名狀態已更新，請確認最新狀態。'})
        break
      }
      throw e
