@@ -844,10 +844,23 @@ function tableDay(){
     }
     return targets.length
   }
+  const payMethods=['轉帳','現金','LINE Pay','其他']
+  // Most used in the member's last ten submissions, the latest one wins a tie. A batch counts once.
+  function usualMethod(s,m){
+    if(!m)return ''
+    const seen=new Set(),counts=new Map()
+    for(const c of s.claims){
+      const key=c.batch||c.id
+      if(c.author!==m.id||!['pending','approved'].includes(c.state)||seen.has(key))continue
+      seen.add(key);counts.set(c.method,(counts.get(c.method)||0)+1)
+      if(seen.size===10)break
+    }
+    return [...counts].sort((a,b)=>b[1]-a[1])[0]?.[0]||''
+  }
   function submitClaims(s,me,items,a){
     if(!Array.isArray(items)||!items.length||items.length>200)fail('請選擇要核銷的帳單。')
     if(new Set(items.map(x=>x?.ref)).size!==items.length)fail('帳單重複，請重新選擇。')
-    if(!['現金','轉帳','LINE Pay','其他'].includes(a.method))fail('請選擇付款方式。')
+    if(!payMethods.includes(a.method))fail('請選擇付款方式。')
     const memo=clean(a.memo||'',150,true),open=bills(s,me)
     // Check every row before writing any claim, so a batch is all or nothing.
     const rows=items.map(item=>{
@@ -1194,7 +1207,7 @@ function tableDay(){
     const dinerAliases=s.dinerAliases.filter(x=>me&&x.user===me.id&&byId(s,x.member))
       .map(({id,name,member})=>({id,name,member,display:byId(s,member).name}))
     return {events,admin,dinerAliases,me:me?tag(me):null,caps,orders,reports,contacts:admin||caps.publish||orders.length?s.members.map(m=>({id:m.id,name:m.name})):[],invite:admin?s.invite:'',next:admin?s.next:null,
-      members:admin?s.members.map(tag):[],history:admin?s.history.slice(0,100):[],bills:bills(s,me),reminder:reminderFor(s,me),dues:caps.money?dues(s):[],unlinkedDues:caps.money?unlinkedDues(s):[],
+      members:admin?s.members.map(tag):[],history:admin?s.history.slice(0,100):[],bills:bills(s,me),reminder:reminderFor(s,me),usualMethod:usualMethod(s,me),dues:caps.money?dues(s):[],unlinkedDues:caps.money?unlinkedDues(s):[],
       paymentRecords:caps.paymentRead?paymentRecords(s):[],claims:s.claims.filter(c=>caps.money||c.author===me?.id),
       proposals:s.proposals.filter(p=>caps.requests||p.author===me?.id)}
   }
@@ -1332,7 +1345,8 @@ function tableDay(){
       }
     }else if(/^付款 [A-Fa-f0-9]{8}$/.test(text)){
       const number=text.split(' ')[1]
-      for(const method of ['現金','轉帳','LINE Pay','其他'])out.push(['已付 · '+method,'申請核銷 '+number+' '+method])
+      const usual=v.usualMethod
+      for(const method of [...payMethods].sort((a,b)=>(b===usual)-(a===usual)))out.push([(method===usual?'常用 · ':'已付 · ')+method,'申請核銷 '+number+' '+method])
     }else if(/帳單|費用|多少|賬單|帳款|應付金額/.test(text)){
       for(const b of v.bills.filter(b=>!b.paid&&!b.waiting).slice(0,7))out.push(['申請 '+(b.code?'#'+b.code:'餐費 '+ref(b.ref).slice(0,4))+' '+cash(b.amount),'付款 '+ref(b.ref)])
     }else if(!admin){
@@ -1344,7 +1358,7 @@ function tableDay(){
     if(!admin)out.push(['申請開團','開團 教學'])
     return out.slice(0,13)
   }
-  return {dinerAlias,suggestedMembers,defaultFee,canManage,seats,party,categories,monthReport,R,uid,fresh,demo,names,day,plus,clock,validDate,dateText,status,cash,apply,view,join,sorted,bot,addOrder,shares,bill,info,upgrade,roles,venue,actor,register,rights,queue,personas,seedProfiles,quick,conflict,ref,timeOK,stateName,lineEndpoint}
+  return {payMethods,dinerAlias,suggestedMembers,defaultFee,canManage,seats,party,categories,monthReport,R,uid,fresh,demo,names,day,plus,clock,validDate,dateText,status,cash,apply,view,join,sorted,bot,addOrder,shares,bill,info,upgrade,roles,venue,actor,register,rights,queue,personas,seedProfiles,quick,conflict,ref,timeOK,stateName,lineEndpoint}
 }
 
 const icons={
@@ -1716,7 +1730,7 @@ function syncPicks(form){
  form.querySelector('[data-pickedtotal]').textContent=cash(on.reduce((n,el)=>n+Number(el.dataset.amount),0))
  form.querySelector('button.primary').disabled=!on.length
 }
-const payFields=()=>`${field('已使用的付款方式','<select name="method" required><option value="">請選擇</option>'+opts(['轉帳','現金','LINE Pay','其他'],'')+'</select>','fullrow')}
+const payFields=()=>`${field('已使用的付款方式','<select name="method" required><option value="">請選擇</option>'+opts(C.payMethods,db.usualMethod)+'</select>'+(db.usualMethod?'<small>已帶入你常用的付款方式，若這次不同請更改。</small>':''),'fullrow')}
  ${field('付款備註（選填）','<textarea rows="3" name="memo" maxlength="150" placeholder="例如：轉帳末五碼、交給誰或付款時間。請勿填寫完整卡號。"></textarea>','fullrow')}`
 function claimManyForm(source){
  const rows=source==='reminder'?db.reminder?.rows||[]:db.bills.filter(b=>!b.paid&&!b.waiting)

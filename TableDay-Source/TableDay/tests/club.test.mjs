@@ -744,3 +744,25 @@ test('HTTP reminders and batch settlement trust the stored role only',async()=>{
  assert.equal((await call(env,{type:'approveClaims',ids},host,'',true)).data.result,2)
  assert.ok((await call(env,{type:'load'},a,invite)).data.bills.every(x=>x.paid))
 })
+test('usual payment method follows the member own submissions and stays private',()=>{
+ const {s,run,own,mine,host}=owing()
+ assert.equal(mine().usualMethod,'')
+ const add=(method,state='approved',batch)=>s.claims.unshift({id:c.uid(),author:s.members[0].id,ref:c.uid(),method,state,sent:'2026-12-01 10:00',...(batch?{batch}:{})})
+ add('現金');assert.equal(mine().usualMethod,'現金')
+ add('轉帳');assert.equal(mine().usualMethod,'轉帳')
+ // One batch of three is a single choice, so cash is still tied and then ahead.
+ for(let i=0;i<3;i++)add('LINE Pay','approved','same')
+ add('現金');assert.equal(mine().usualMethod,'現金')
+ for(const state of ['rejected','withdrawn'])for(let i=0;i<4;i++)add('其他',state)
+ assert.equal(mine().usualMethod,'現金')
+ for(let i=0;i<10;i++)add('轉帳')
+ assert.equal(mine().usualMethod,'轉帳')
+ assert.equal(mine(1).usualMethod,'');assert.equal(host().usualMethod,'')
+ // The private chat offers it first, and every other method stays available.
+ const number=mine().bills[0].ref.slice(0,8).toUpperCase(),labels=i=>c.quick(s,'sim-'+i,false,'付款 '+number).slice(0,4).map(x=>x[0])
+ assert.equal(labels(0)[0],'常用 · 轉帳');assert.equal(new Set(labels(0)).size,4)
+ assert.ok(labels(1).every(x=>x.startsWith('已付')))
+ // A prefilled choice is only a default.
+ run({type:'claim',...pick(mine().bills[0]),method:'現金'})
+ assert.equal(s.claims[0].method,'現金')
+})
