@@ -131,6 +131,103 @@ site('claims, approval and list order survive storage',async()=>{
   assert.equal(log[0].action,'確認收款');assert.equal(log[0].target,'2 筆 · $200')
   assert.equal((await owner.admin({type:'audit',q:'小晴'})).data.rows.every(r=>r.name==='小晴'),true)
 })
+site('legacy diner ids are stable across read-only site loads and settle only their own member',async()=>{
+  const {env,owner,join,visitor}=await open(),amy=await join('甲','amy'),ben=await join('乙','ben',3)
+  const members=(await owner.club({type:'load'})).data.members
+  const order={date:C.day(),shop:'舊帳測試',fees:[],items:[{name:'甲',label:'餐',qty:1,amount:11000},{name:'乙',label:'餐',qty:1,amount:22000}]}
+  const saved=await owner.club({type:'manual',order})
+  assert.equal(saved.status,200)
+  const orderId=saved.data.result
+  for(const name of ['甲','乙'])assert.equal((await owner.club({type:'linkFood',orderId,name,member:members.find(m=>m.name===name).id})).status,200)
+  const first=(await amy.club({type:'load'})).data.bills[0]
+  const claim=(await amy.club({type:'claim',ref:first.ref,amount:first.amount,method:'轉帳'})).data.result
+  // Simulate an older database; separate read-only requests do not persist upgrades.
+  const stored=JSON.parse((await env.DB.prepare('SELECT data FROM orders WHERE id=?').bind(orderId).first()).data)
+  for(const link of stored.links)delete link.id
+  await env.DB.prepare('UPDATE orders SET data=? WHERE id=?').bind(JSON.stringify(stored),orderId).run()
+  const oldClaim=JSON.parse((await env.DB.prepare('SELECT data FROM claims WHERE id=?').bind(claim).first()).data)
+  oldClaim.ref=orderId
+  await env.DB.prepare('UPDATE claims SET data=? WHERE id=?').bind(JSON.stringify(oldClaim),claim).run()
+  const a=(await amy.club({type:'load'})).data.bills[0],b=(await ben.club({type:'load'})).data.bills[0]
+  assert.ok(a.waiting&&!b.waiting);assert.notEqual(a.ref,b.ref)
+  const phone=visitor()
+  assert.equal((await phone.auth('login',{username:'ben',proof:proof(3)})).status,200)
+  assert.equal((await phone.club({type:'load'})).data.bills[0].ref,b.ref)
+  assert.equal((await owner.club({type:'approveClaims',ids:[claim]})).status,200)
+  // The original reference from the read-only load remains valid after a transaction.
+  const second=await phone.club({type:'claim',ref:b.ref,amount:b.amount,method:'現金'})
+  assert.equal(second.status,200)
+  assert.equal((await owner.club({type:'approveClaims',ids:[second.data.result]})).status,200)
+  assert.deepEqual((await owner.club({type:'load'})).data.dues,[])
+  const backup=(await owner.admin({type:'backup'})).data
+  assert.deepEqual(backup.state.orders[0].paid,['甲','乙'])
+  assert.ok(backup.state.claims.every(c=>c.state==='approved'))
+})
+site('invalid repeated diner mappings fail closed in restored and older site data',async()=>{
+  const {env,owner,join}=await open(),amy=await join('甲','amy'),ben=await join('乙','ben',3)
+  const aId=(await amy.club({type:'load'})).data.me.id,bId=(await ben.club({type:'load'})).data.me.id
+  const order={date:C.day(),shop:'測試舊帳',fees:[],items:[{name:'小屋',label:'餐',qty:1,amount:12000}]}
+  const orderId=(await owner.club({type:'manual',order})).data.result
+  await owner.club({type:'linkFood',orderId,name:'小屋',member:aId})
+  const first=(await amy.club({type:'load'})).data.bills[0]
+  const claim=(await amy.club({type:'claim',ref:first.ref,amount:first.amount,method:'現金'})).data.result
+  const backup=(await owner.admin({type:'backup'})).data
+  const malformed=structuredClone(backup)
+  malformed.state.orders[0].links.push({name:'小屋',member:bId})
+  assert.equal((await owner.admin({type:'restore',backup:malformed})).status,400)
+  assert.deepEqual((await owner.admin({type:'backup'})).data.state,backup.state)
+  // Older data already in storage must also be protected, without reassigning it.
+  await env.DB.prepare('UPDATE orders SET data=? WHERE id=?').bind(JSON.stringify(malformed.state.orders[0]),orderId).run()
+  for(const member of [amy,ben]){
+    const data=(await member.club({type:'load'})).data
+    assert.equal(data.bills.length,1);assert.ok(data.bills[0].needsReview&&data.bills[0].waiting)
+    assert.equal((await member.club({type:'claim',ref:data.bills[0].ref,amount:12000,method:'現金'})).status,400)
+  }
+  const ownerView=(await owner.club({type:'load'})).data
+  assert.deepEqual(ownerView.dues,[]);assert.equal(ownerView.paymentRecords[0].state,'待人工核對')
+  assert.equal((await owner.club({type:'approveClaims',ids:[claim]})).status,400)
+  assert.equal((await owner.club({type:'review',kind:'claim',id:claim,decision:'rejected',reason:'需人工核對'})).status,200)
+  assert.equal((await owner.club({type:'foodPaid',orderId,name:'小屋',on:true})).status,400)
+  const unresolved=(await owner.admin({type:'backup'})).data.state.orders[0]
+  assert.deepEqual(unresolved.links,malformed.state.orders[0].links);assert.deepEqual(unresolved.paid,[])
+  // A deliberate relink by the owner is allowed once the pending claim is resolved.
+  assert.equal((await owner.club({type:'linkFood',orderId,name:'小屋',member:bId})).status,200)
+  assert.deepEqual((await amy.club({type:'load'})).data.bills,[])
+  assert.equal((await ben.club({type:'load'})).data.bills[0].waiting,false)
+})
+site('old pending claims cannot silently settle a different equal-amount diner',async()=>{
+  const {env,owner,join}=await open(),amy=await join('甲','amy')
+  const member=(await amy.club({type:'load'})).data.me.id
+  const names=['甲餐','乙餐'],order={date:C.day(),shop:'測試相同金額',fees:[],items:names.map(name=>({name,label:'餐',qty:1,amount:12000}))}
+  const orderId=(await owner.club({type:'manual',order})).data.result
+  for(const name of names)await owner.club({type:'linkFood',orderId,name,member})
+  const first=(await amy.club({type:'load'})).data.bills.find(r=>r.diner==='甲餐')
+  const claim=(await amy.club({type:'claim',ref:first.ref,amount:first.amount,method:'現金'})).data.result
+  const stored=JSON.parse((await env.DB.prepare('SELECT data FROM orders WHERE id=?').bind(orderId).first()).data)
+  delete stored.links.find(l=>l.name==='乙餐').id
+  await env.DB.prepare('UPDATE orders SET data=? WHERE id=?').bind(JSON.stringify(stored),orderId).run()
+  const pending=JSON.parse((await env.DB.prepare('SELECT data FROM claims WHERE id=?').bind(claim).first()).data)
+  pending.ref=orderId
+  for(const title of [pending.title,undefined]){
+    const old={...pending,title}
+    await env.DB.prepare('UPDATE claims SET data=? WHERE id=?').bind(JSON.stringify(old),claim).run()
+    const view=(await amy.club({type:'load'})).data
+    assert.ok(view.bills.every(r=>r.needsReview&&r.waiting));assert.equal(view.reminder,null)
+    assert.deepEqual((await owner.club({type:'load'})).data.dues,[])
+    assert.equal((await owner.club({type:'approveClaims',ids:[claim]})).status,400)
+    for(const r of view.bills)assert.equal((await amy.club({type:'claim',ref:r.ref,amount:r.amount,method:'現金'})).status,400)
+    const saved=(await owner.admin({type:'backup'})).data.state
+    assert.deepEqual(saved.orders[0].paid,[]);assert.deepEqual(saved.orders[0].links,stored.links)
+    assert.equal(saved.claims.find(c=>c.id===claim).state,'pending')
+  }
+  assert.equal((await owner.club({type:'review',kind:'claim',id:claim,decision:'rejected',reason:'請重新確認'})).status,200)
+  const rows=(await amy.club({type:'load'})).data.bills
+  assert.equal(rows.length,2);assert.ok(rows.every(r=>!r.waiting&&!r.needsReview))
+  const correct=await amy.club({type:'claim',ref:rows.find(r=>r.diner==='甲餐').ref,amount:12000,method:'現金'})
+  assert.equal(correct.status,200)
+  assert.equal((await owner.club({type:'approveClaims',ids:[correct.data.result]})).status,200)
+  assert.deepEqual((await owner.admin({type:'backup'})).data.state.orders[0].paid,['甲餐'])
+})
 site('login links are single use, activate existing members and sign out old devices',async()=>{
   const {visitor,owner}=await open()
   const {id,url}=(await owner.admin({type:'addMember',name:'阿凱'})).data,token=url.split('#reset=')[1],v=visitor()
@@ -194,12 +291,12 @@ site('bad or demo backups change nothing',async()=>{
 })
 const sub='U'+'a'.repeat(32)
 const lineEnv={LINE_LOGIN_CHANNEL_ID:'777',LINE_LOGIN_CHANNEL_SECRET:'login-secret',LINE_CHANNEL_SECRET:'chat-secret',LINE_CHANNEL_ACCESS_TOKEN:'chat-token'}
-function fakeLine(env){
+function fakeLine(env,lineSub=sub){
   const sent=[];let nonce=''
   env.lineFetch=async(url,o)=>{
     if(url.endsWith('/token'))return Response.json({id_token:'t'})
-    if(url.endsWith('/verify'))return Response.json({iss:'https://access.line.me',aud:'777',sub,name:'LINE 小晴',nonce:nonce||o.body.get('nonce'),exp:Date.now()/1000+60})
-    if(url.includes('/profile/'))return Response.json({userId:sub,displayName:'LINE 小晴'})
+    if(url.endsWith('/verify'))return Response.json({iss:'https://access.line.me',aud:'777',sub:lineSub,name:'LINE 小晴',nonce:nonce||o.body.get('nonce'),exp:Date.now()/1000+60})
+    if(url.includes('/profile/'))return Response.json({userId:lineSub,displayName:'LINE 小晴'})
     sent.push(JSON.parse(o.body).messages[0].text);return Response.json({})
   }
   return {sent,forge:v=>nonce=v}
@@ -238,6 +335,203 @@ site('linking LINE keeps the member, shares private chat, and can be undone',asy
   await amy.auth('login',{username:'amy',proof:proof(2)})
   assert.equal((await amy.auth('unlinkLine')).status,200)
   view=(await amy.club({type:'load'})).data;assert.deepEqual([view.me.id,view.me.kind,view.bills.length],[before,'web',1])
+})
+// LINE pushes must only be initiated by an explicitly enabled owner action. All HTTP calls are mocked.
+async function owingLine(extra={}){
+  const f=await open({...lineEnv,LINE_PUSH_ENABLED:'true',...extra}),{env,owner,join}=f
+  fakeLine(env)
+  const amy=await join('小晴','amy'),other=await join('阿凱','kai',3)
+  const id=(await amy.club({type:'load'})).data.me.id,otherId=(await other.club({type:'load'})).data.me.id
+  assert.match(said(await viaLine(amy,{bind:true})),/已連結 LINE/)
+  for(let n=1;n<=3;n++){
+    const code=(await owner.club({type:'save',event:{...event,date:future(n),title:['待付活動','待審活動','已付活動'][n-1]}})).data.result
+    assert.equal((await amy.club({type:'join',code,extra:n===2?1:0})).status,200)
+    if(n===1)assert.equal((await other.club({type:'join',code})).status,200)
+  }
+  const orderId=(await owner.club({type:'manual',order:{shop:'便當店',date:C.day(),clock:'12:00',items:[
+    {name:'小晴餐點',label:'便當',qty:1,amount:14500},{name:'其他人',label:'湯',qty:1,amount:5000}],fees:[]}})).data.result
+  assert.equal((await owner.club({type:'linkFood',orderId,name:'小晴餐點',member:id})).status,200)
+  const bills=(await amy.club({type:'load'})).data.bills,waiting=bills.find(b=>b.title==='待審活動'),paid=bills.find(b=>b.title==='已付活動')
+  assert.equal((await amy.club({type:'claim',ref:waiting.ref,amount:waiting.amount,method:'轉帳'})).status,200)
+  assert.equal((await owner.club({type:'pay',code:paid.code,person:paid.ref,state:'paid'})).status,200)
+  const calls=[]
+  const mock=fn=>{env.lineFetch=async(url,options)=>{
+    assert.equal(url,'https://api.line.me/v2/bot/message/push')
+    const req=JSON.parse(options.body),key=options.headers['X-Line-Retry-Key']
+    assert.equal(options.headers.Authorization,'Bearer chat-token')
+    assert.match(key,/^[a-f0-9-]{36}$/)
+    calls.push({req,key})
+    return fn?.(req,key)||Response.json({})
+  }}
+  mock()
+  return {...f,amy,other,id,otherId,calls,mock,send:member=>owner.admin({type:'lineReminder',id:member||id})}
+}
+site('owner-only LINE push merges eligible dues, never includes other or paid or pending bills, and provides a private login entry',async()=>{
+  const {owner,visitor,amy,other,id,otherId,calls,send}=await owingLine()
+  assert.equal((await amy.admin({type:'lineReminder',id})).status,403)
+  assert.equal((await visitor().admin({type:'lineReminder',id})).status,401)
+  assert.equal((await owner.send('/api/admin',{body:{type:'lineReminder',id},headers:{origin:'https://evil.example'}})).status,403)
+  assert.equal((await send(otherId)).data.status,'skipped')
+  assert.equal(calls.length,0)
+  assert.equal((await send()).data.status,'accepted')
+  assert.equal(calls.length,1)
+  const {req}=calls[0],msg=req.messages[0]
+  assert.equal(req.to,sub);assert.equal(req.messages.length,1)
+  assert.match(msg.text,/待付活動.*\$100/);assert.match(msg.text,/外送費.*便當店.*\$145/)
+  assert.match(msg.text,/合計應付 \$245/)
+  assert.doesNotMatch(msg.text,/待審活動|已付活動|其他人|阿凱/)
+  assert.equal(msg.quickReply.items[0].action.uri,origin+'/#page=5')
+  assert.equal((await amy.club({type:'load'})).data.reminder.total,24500)
+  assert.equal((await other.club({type:'load'})).data.reminder,null)
+  assert.equal((await owner.admin({type:'audit',q:'LINE 未繳提醒'})).data.rows.length,1)
+  assert.equal((await send()).data.status,'skipped');assert.equal(calls.length,1)
+})
+site('LINE push is opt-in and excludes suspended, absent and fully settled members',async()=>{
+  const {env,owner,amy,id,calls,send}=await owingLine({LINE_PUSH_ENABLED:'false'})
+  assert.equal((await owner.admin({type:'load'})).data.system.linePush,false)
+  assert.equal((await send()).status,503);assert.equal(calls.length,0)
+  env.LINE_PUSH_ENABLED='true'
+  // A usable claim link needs both LINE Login and Messaging API; chat-only credentials must not allow push.
+  for(const field of ['LINE_LOGIN_CHANNEL_ID','LINE_LOGIN_CHANNEL_SECRET','LINE_CHANNEL_SECRET','LINE_CHANNEL_ACCESS_TOKEN']){
+    const configured=env[field];env[field]=''
+    assert.equal((await owner.admin({type:'load'})).data.system.linePush,false)
+    assert.equal((await send()).status,503);assert.equal(calls.length,0)
+    env[field]=configured
+  }
+  assert.equal((await owner.admin({type:'load'})).data.system.linePush,true)
+  assert.equal((await send('missing')).data.status,'skipped')
+  assert.equal((await owner.admin({type:'suspend',id,on:true})).status,200)
+  assert.equal((await send()).data.reason,'會員已停用')
+  await owner.admin({type:'suspend',id,on:false})
+  assert.equal((await amy.auth('login',{username:'amy',proof:proof(2)})).status,200)
+  // The original web reminder remains available even if LINE is inactive.
+  assert.equal((await owner.club({type:'remind',members:[id]})).status,200)
+  const open=(await amy.club({type:'load'})).data.bills.filter(b=>!b.paid&&!b.waiting)
+  assert.equal((await amy.club({type:'claimMany',items:open.map(b=>({ref:b.ref,amount:b.amount})),method:'轉帳'})).status,200)
+  assert.equal((await send()).data.reason,'沒有待付款項');assert.equal(calls.length,0)
+})
+site('concurrent sends reserve once; timeout retry keeps the original LINE retry key and accepts only a proven 409',async()=>{
+  const {env,send,calls,mock}=await owingLine()
+  let release
+  mock(()=>new Promise(resolve=>{release=resolve}))
+  const first=send()
+  while(!release)await new Promise(resolve=>setTimeout(resolve,1))
+  assert.equal((await send()).data.status,'skipped');assert.equal(calls.length,1)
+  release(new Response(null,{status:500}))
+  assert.equal((await first).data.status,'retry')
+  assert.equal((await send()).data.status,'skipped')
+  await env.DB.prepare('UPDATE line_reminder_deliveries SET attempted=attempted-61000').run()
+  mock(()=>new Response(null,{status:409}))
+  assert.equal((await send()).data.status,'retry')
+  assert.deepEqual(calls[0],calls[1])
+  await env.DB.prepare('UPDATE line_reminder_deliveries SET attempted=attempted-61000').run()
+  mock(()=>new Response(null,{status:409,headers:{'x-line-accepted-request-id':'previous'}}))
+  assert.equal((await send()).data.status,'accepted')
+  assert.equal(calls.length,3)
+  assert.deepEqual(calls[0],calls[2])
+  assert.equal((await send()).data.status,'skipped')
+})
+site('changed bills are not retried with an old key; a known permanent rejection does not retry',async()=>{
+  const {env,amy,send,calls,mock}=await owingLine()
+  mock(()=>{throw Error('simulated network timeout')})
+  assert.equal((await send()).data.status,'retry')
+  await env.DB.prepare('UPDATE line_reminder_deliveries SET attempted=attempted-61000').run()
+  const b=(await amy.club({type:'load'})).data.bills.find(b=>b.title==='待付活動')
+  await amy.club({type:'claim',ref:b.ref,amount:b.amount,method:'轉帳'})
+  assert.match((await send()).data.reason,/帳款已變動/);assert.equal(calls.length,1)
+  // A new reminder window uses a new key; no automatic retry of a 401.
+  await env.DB.prepare('UPDATE line_reminder_deliveries SET started=started-86401000,attempted=attempted-86401000').run()
+  mock(()=>new Response(null,{status:401}))
+  assert.equal((await send()).data.status,'rejected');assert.notEqual(calls[0].key,calls[1].key)
+  await env.DB.prepare('UPDATE line_reminder_deliveries SET attempted=attempted-61000').run()
+  assert.equal((await send()).data.status,'skipped');assert.equal(calls.length,2)
+})
+site('reminder limit is stable across a member unlinking and binding a different LINE account',async()=>{
+  const {env,amy,id,send,calls,mock}=await owingLine()
+  assert.equal((await send()).data.status,'accepted')
+  assert.equal((await amy.auth('unlinkLine')).status,200)
+  const newSub='U'+'b'.repeat(32)
+  fakeLine(env,newSub)
+  assert.match(said(await viaLine(amy,{bind:true})),/已連結 LINE/)
+  assert.equal((await amy.club({type:'load'})).data.me.id,id)
+  mock()
+  assert.equal((await send()).data.reason,'24 小時內已提醒')
+  assert.equal(calls.length,1)
+  await env.DB.prepare('UPDATE line_reminder_deliveries SET started=started-86401000,attempted=attempted-86401000').run()
+  assert.equal((await send()).data.status,'accepted')
+  assert.equal(calls.length,2);assert.equal(calls[1].req.to,newSub)
+})
+site('a LINE recipient moved to another member cannot reuse a prior ambiguous retry key even when bill text matches',async()=>{
+  const {env,amy,other,otherId,send,calls,mock}=await owingLine()
+  const food=(await amy.club({type:'load'})).data.bills.find(b=>b.kind==='外送費')
+  assert.equal((await amy.club({type:'claim',ref:food.ref,amount:food.amount,method:'轉帳'})).status,200)
+  mock(()=>{throw Error('simulated ambiguous failure')})
+  assert.equal((await send()).data.status,'retry')
+  assert.match(calls[0].req.messages[0].text,/合計應付 \$100/)
+  assert.equal((await amy.auth('unlinkLine')).status,200)
+  fakeLine(env)
+  assert.match(said(await viaLine(other,{bind:true})),/已連結 LINE/)
+  assert.equal((await other.club({type:'load'})).data.me.id,otherId)
+  await env.DB.prepare('UPDATE line_reminder_deliveries SET attempted=attempted-61000').run()
+  mock()
+  assert.match((await send(otherId)).data.reason,/LINE 綁定已變動/)
+  assert.equal(calls.length,1)
+})
+site('an older deployed schema migrates additively and ledger restore cannot reset the push limit',async()=>{
+  const {env,owner,send,calls}=await owingLine()
+  await env.DB.prepare('DROP TABLE line_reminder_deliveries').run()
+  assert.equal((await send()).data.status,'accepted')
+  const backup=(await owner.admin({type:'backup'})).data
+  assert.equal(JSON.stringify(backup).includes(calls[0].key),false)
+  assert.equal((await owner.admin({type:'restore',backup})).status,200)
+  assert.equal((await send()).data.reason,'24 小時內已提醒')
+  assert.equal(calls.length,1)
+})
+site('LINE login from receipt and reminder links restores only whitelisted pages after authentication',async()=>{
+  const {env,visitor,invite}=await open(lineEnv);fakeLine(env)
+  assert.equal((await viaLine(visitor(),{invite,page:5})).location,'/#page=5')
+  assert.equal((await viaLine(visitor(),{page:5})).location,'/#page=5')
+  assert.equal((await viaLine(visitor(),{page:3})).location,'/#page=3')
+  assert.equal((await viaLine(visitor(),{page:9})).location,'/')
+  assert.equal((await viaLine(visitor(),{page:'3'})).location,'/')
+  for(const page of [3,5,9]){
+    const v=visitor(),{url}=(await v.auth('line',{page})).data,state=new URL(url).searchParams.get('state')
+    const cancelled=await v.send('/api/auth/line/callback?error=access_denied&state='+state,{method:'GET'})
+    assert.match(said(cancelled),/已取消 LINE 授權/)
+    if([3,5].includes(page))assert.match(said(cancelled),new RegExp('&page='+page+'$'))
+    else assert.doesNotMatch(said(cancelled),/&page=/)
+  }
+})
+site('hosted LINE help and file replies direct members to the website, with no receipt download or posting',async()=>{
+  const {env,visitor,invite,owner}=await open(lineEnv),line=fakeLine(env)
+  await viaLine(visitor(),{invite})
+  const mock=env.lineFetch,downloads=[]
+  env.lineFetch=async(u,o)=>{
+    if(u.endsWith('/content')){downloads.push(u);throw Error('Hosted LINE must not download attachments')}
+    return mock(u,o)
+  }
+  const before=(await owner.club({type:'load'})).data.orders
+  assert.equal((await whisper(env,'說明','help')).status,200)
+  assert.match(line.sent.at(-1),/外送分帳.*5 MB/)
+  assert.ok(line.sent.at(-1).includes(origin+'/#page=3'))
+  assert.doesNotMatch(line.sent.at(-1),/傳送 Uber Eats PDF 建立分帳/)
+  async function file(name,size,id,source={type:'user',userId:sub}){
+    const body=JSON.stringify({events:[{type:'message',replyToken:'r',webhookEventId:id,source,message:{type:'file',id,fileName:name,fileSize:size}}]})
+    return app.fetch(new Request(origin+'/api/line/webhook',{method:'POST',headers:{'x-line-signature':createHmac('sha256','chat-secret').update(body).digest('base64')},body}),env)
+  }
+  for(const [name,size,id] of [['receipt.pdf',500,'file1'],['receipt.jpg',500,'file2'],['large.pdf',6*1024*1024,'file3']]){
+    assert.equal((await file(name,size,id)).status,200)
+    assert.match(line.sent.at(-1),/未入帳.*外送分帳/)
+    assert.match(line.sent.at(-1),/LINE 私訊不支援直接匯入/)
+    assert.ok(line.sent.at(-1).includes(origin+'/#page=3'))
+  }
+  const count=line.sent.length
+  await file('group.pdf',500,'group',{type:'group',groupId:'g',userId:sub})
+  assert.equal(line.sent.length,count)
+  await file('unlinked.pdf',500,'unknown',{type:'user',userId:'U'+'b'.repeat(32)})
+  assert.match(line.sent.at(-1),/邀請指令/)
+  assert.equal(downloads.length,0)
+  assert.deepEqual((await owner.club({type:'load'})).data.orders,before)
 })
 site('an already registered LINE is never merged into another member',async()=>{
   const {env,visitor,invite,join}=await open(lineEnv);fakeLine(env)
