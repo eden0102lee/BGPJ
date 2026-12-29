@@ -485,16 +485,34 @@ function tableDay(){
     const months=byMonth({expenses:[],events})
     for(const month of months.keys())s.closed[month].push(...actuals(months,month,{}).income)
   }
+  // Receipt text extraction can remove invisible layout controls. Match those harmless
+  // formatting variants, not similar spellings, and never pick between conflicting aliases.
+  const dinerKey=name=>typeof name==='string'?R.normalizeText(name).replace(/\s/g,'').toLowerCase():''
+  function dinerMatches(list,name){
+    const key=dinerKey(name)
+    return key?(list||[]).filter(x=>dinerKey(x.name)===key):[]
+  }
+  const dinerAliasAmbiguous=(list,name)=>new Set(dinerMatches(list,name).map(x=>x.member)).size>1
   function dinerAlias(list,name){
-    return list?.find(x=>norm(x.name)===norm(name))
+    const matches=dinerMatches(list,name)
+    return new Set(matches.map(x=>x.member)).size===1?matches[0]:undefined
   }
   function saveAlias(s,user,name,member){
-    const existing=s.dinerAliases.find(x=>x.user===user&&norm(x.name)===norm(name))
-    if(existing)Object.assign(existing,{name,member})
+    if(!dinerKey(name))fail('姓名缺少可辨識文字，請更正姓名或取消記住配對。')
+    const matches=dinerMatches(s.dinerAliases.filter(x=>x.user===user),name)
+    // An explicit correction updates an existing exact alias; if the formatting
+    // variants already disagree, leave the other aliases for manual review.
+    const exact=matches.filter(x=>norm(x.name)===norm(name))
+    const consistent=dinerAlias(matches,name)
+    if(consistent){
+      // Redundant aliases that already agreed are one remembered mapping.
+      for(const alias of matches)alias.member=member
+      consistent.name=name
+    }else if(exact.length===1)Object.assign(exact[0],{name,member})
     else s.dinerAliases.push({id:uid(),user,name,member})
   }
   function suggestedMembers(name,contacts){
-    return contacts.filter(m=>norm(m.name)===norm(name))
+    return dinerMatches(contacts,name)
   }
   function memberOrder(s,me,a){
     if(a.type==='receipt'||a.type==='manual'){
@@ -686,7 +704,8 @@ function tableDay(){
         if(a.remember===true){
           const choices=new Map()
           for(const {name,member} of links){
-            const key=norm(name)
+            const key=dinerKey(name)
+            if(!key)fail('姓名缺少可辨識文字，請更正姓名或取消記住配對。')
             if(choices.has(key)&&choices.get(key)!==member)fail('相同姓名對應到不同會員，請取消記住配對後再確認。')
             choices.set(key,member)
           }
@@ -705,6 +724,7 @@ function tableDay(){
         }else{
           if(o.paid.includes(a.name))fail('已收款，無法變更連結。')
           if(a.member&&!byId(s,a.member))fail('找不到這位會員。')
+          if(a.member&&a.remember===true&&!dinerKey(a.name))fail('姓名缺少可辨識文字，請更正姓名或取消記住配對。')
           o.links=o.links.filter(l=>l.name!==a.name)
           if(a.member&&a.remember===true)saveAlias(s,linkActor,a.name,a.member)
           if(a.member)o.links.push({name:a.name,member:a.member,id:uid()})
@@ -913,5 +933,5 @@ function tableDay(){
     if(!admin)out.push(['申請開團','開團 教學'])
     return out.slice(0,13)
   }
-  return {wishLimit,payMethods,dinerAlias,suggestedMembers,defaultFee,canManage,seats,party,categories,monthReport,R,uid,fresh,demo,names,day,plus,clock,validDate,dateText,status,cash,apply,view,join,sorted,bot,addOrder,shares,bill,info,upgrade,roles,venue,actor,byId,register,rebind,dues,bills,paymentRecords,archivable,closeMonths,rights,queue,personas,seedProfiles,quick,conflict,overnight,ends,during,span,ref,timeOK,stateName,lineEndpoint}
+  return {wishLimit,payMethods,dinerAlias,dinerAliasAmbiguous,suggestedMembers,defaultFee,canManage,seats,party,categories,monthReport,R,uid,fresh,demo,names,day,plus,clock,validDate,dateText,status,cash,apply,view,join,sorted,bot,addOrder,shares,bill,info,upgrade,roles,venue,actor,byId,register,rebind,dues,bills,paymentRecords,archivable,closeMonths,rights,queue,personas,seedProfiles,quick,conflict,overnight,ends,during,span,ref,timeOK,stateName,lineEndpoint}
 }
