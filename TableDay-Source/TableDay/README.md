@@ -1,5 +1,9 @@
 # 揪一桌　信義桌遊小屋
 
+## 正式版網站（v3.0.0）
+
+含會員帳號、共用資料庫與後台，可部署在 Cloudflare 免費方案。步驟見 [site/README.md](site/README.md)，本機預覽執行 `npm run site`（需要 Node.js 24）。以下章節說明單機版、LINE 測試工具與舊有的 Node 伺服器。
+
 ## 用自己的 LINE 官方帳號試跑
 
 Windows 解壓縮後雙擊 **Start-LINE.cmd**。建議安裝 [Node.js 22 或 24](https://nodejs.org/)，不需要 npm install。macOS 或 Linux 可在解壓後的專案目錄執行 `node line-setup.mjs`。設定工具運作時請保持命令視窗開啟。

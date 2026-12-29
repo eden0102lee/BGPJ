@@ -1,0 +1,94 @@
+# 正式版網站部署說明
+
+會員、活動、帳款共用同一份資料庫，附獨立後台。使用 Cloudflare Workers 與 D1 的免費方案，不需綁定信用卡，也不需自備網域。
+
+| 網址 | 用途 |
+| --- | --- |
+| `/` | 會員網站，含登入與註冊 |
+| `/admin` | 後台，僅屋主可用。總覽、會員、活動、帳款、操作紀錄、系統 |
+
+## 第一次部署
+
+需要一個 [Cloudflare](https://dash.cloudflare.com/sign-up) 帳號，以及已推送到 GitHub 的這份程式碼。
+
+1. **建立資料庫**：Cloudflare 後台進入 D1，建立名為 `tableday` 的資料庫，複製 Database ID。
+2. **填入設定**：把 `wrangler.jsonc` 的 `database_id` 換成剛才的 ID，提交並推送。目前已填入 2026-12-29 建立的正式資料庫，沿用同一個帳號時可略過前兩步。這個 ID 不是機密。資料表會在網站第一次開啟時自動建立。
+3. **連結 GitHub**：進入 Workers & Pages，選擇匯入儲存庫 `BGPJ`，依下表設定後部署。
+
+   | 欄位 | 值 |
+   | --- | --- |
+   | Worker 名稱 | `tableday` |
+   | 正式分支 | `main` |
+   | 根目錄 | `TableDay-Source/TableDay` |
+   | Build command | `node scripts/build.mjs` |
+   | Deploy command | `npx wrangler deploy` |
+
+   請關閉非正式分支的自動建置，避免測試中的程式碼連到正式資料庫。
+4. **設定管理金鑰**：在 Worker 的 Settings → Variables and Secrets 新增 `ADMIN_KEY`，類型選 **Secret**，長度至少 24 碼。可用下列指令產生：
+
+   ```powershell
+   node -e "console.log(require('crypto').randomBytes(24).toString('hex'))"
+   ```
+
+   金鑰用於建立屋主帳號和忘記密碼時重設，請存放在密碼管理工具，不要貼到聊天或提交到 Git。
+5. **建立屋主帳號**：開啟 `https://tableday.xinyi-boardgame.workers.dev`，輸入管理金鑰，設定屋主帳號與密碼。
+
+之後推送到 `main` 就會自動更新網站。所有設定值都請選 Secret 類型，一般文字變數會在下次部署時被清除。
+
+## 邀請會員
+
+- **新朋友**：後台「會員 → 邀請連結」複製連結傳給對方，對方自行設定名稱、帳號與密碼。連結外流時按「更換連結」即可失效。
+- **沒有帳號的既有會員**：後台「會員 → 管理 → 產生啟用連結」，對方設定帳號密碼後沿用原有報名與帳單。
+- **忘記密碼**：同一位置產生一次性登入連結。系統不寄送 email。
+- **屋主忘記密碼**：登入頁選「屋主忘記密碼」，輸入 `ADMIN_KEY` 重設。
+
+等級分為一般玩家與超級玩家，在會員列表直接調整。停用會員會立即登出其所有裝置，報名與帳目保留。
+
+## 匯入舊資料
+
+後台「系統 → 從檔案還原」可匯入本站備份，或舊版 Node 伺服器的 `.data/club.json`。還原會取代目前的活動與帳目，請先下載備份。匯入後，會員要用啟用連結設定帳號。
+
+資料累積多年時，單次匯入可能超過免費方案的運算時間上限。若失敗，資料庫維持原狀。
+
+## 連接 LINE（選用）
+
+登入與私訊助手各自獨立，可以只設定其中一項。兩個頻道必須建立在**同一個 Provider**，否則同一個人會被視為兩位會員。
+
+| Secret 名稱 | 來源 | 功能 |
+| --- | --- | --- |
+| `LINE_LOGIN_CHANNEL_ID`、`LINE_LOGIN_CHANNEL_SECRET` | LINE Login 頻道 | 使用 LINE 登入與連結帳號 |
+| `LINE_CHANNEL_SECRET`、`LINE_CHANNEL_ACCESS_TOKEN` | Messaging API 頻道 | 私訊報名、查帳與申請核銷 |
+| `LINE_ADMIN_USER_ID` | 屋主本人的 Your user ID | 選用，讓屋主在私訊中審核 |
+
+1. LINE Login 頻道的 Callback URL 填 `https://你的網址/api/auth/line/callback`，並將頻道發布，否則只有開發者能登入。
+2. Messaging API 的 Webhook URL 填 `https://你的網址/api/line/webhook`。**已有其他接收端時，先記下原設定再更換。**
+3. 後台「系統 → LINE」會顯示這兩個網址與目前狀態。
+
+正式版不使用 LIFF。收據 PDF 請在網站匯入，私訊傳送 PDF 會收到改用網站的提示。
+
+## 備份與帳目封存
+
+- 每月從後台「系統 → 下載備份」存一份。備份含會員姓名與帳目，不含密碼，請妥善保存。
+- D1 免費方案另可把資料庫回復到 7 天內的任一時間點。
+- 三個月前且已結清的活動與外送會自動封存，讓網站維持在免費方案的運算額度內。未繳款項不會封存，月報數字不變。需要更正時，可在後台「系統」重新開啟該月份 7 天。
+
+## 本機預覽
+
+需要 Node.js 24 以上，不需 `npm install`。
+
+```powershell
+npm run site
+```
+
+開啟 `http://localhost:8790/`。資料存於 `.data/site.sqlite`，與正式網站無關。第一次使用的管理金鑰在 `.data/site-admin-key.txt`。
+
+## 程式位置
+
+| 檔案 | 內容 |
+| --- | --- |
+| `site/worker.js` | 登入、工作階段、會員 API、後台 API |
+| `site/store.js`、`site/schema.sql` | 資料庫讀寫、衝突處理、資料表 |
+| `site/client/` | 登入頁與後台介面。會員網站沿用 `client/app.js` |
+| `worker/line.js` | LINE 私訊，與 Node 版共用 |
+| `core.js` | 活動、帳款與權限規則，所有版本共用 |
+| `tests/site.test.mjs` | 正式版測試，需要 Node.js 24 |

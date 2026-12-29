@@ -1,6 +1,6 @@
 # 揪一桌｜信義桌遊小屋　專案交接
 
-2026-12-29（台北） · BGPJ / TableDay · 本機原始碼 v2.4.0  
+2026-12-29（台北） · BGPJ / TableDay · 本機原始碼 v3.0.0  
 適用對象為接手產品、前後端、測試及部署的 Agent。以下「已實作」表示在這份程式碼中可找到，線上狀態另列。規劃依據為屋主先前提出的需求，技術現況以本機程式與本次測試為準。這份文件是快照，後續請先比對版本。
 
 ## 1. 接手時先做什麼
@@ -23,6 +23,7 @@
 | 網頁未繳提醒、多筆核銷 | 已實作（v2.3.0），屋主手動觸發 | 只提醒未繳者，未連結會員另列 |
 | 跨場與外送合併的 LINE 私訊通知 | 尚未實作 | 推送額度待定，沿用網頁的待付計算 |
 | 許願樹、附議、核准支出 | 已實作（v2.4.0） | 核准即寫入 expenses，飾品與禮物都由 wishes 產生 |
+| 會員帳號、D1 資料庫、後台 | 已實作（v3.0.0），本機測試通過 | 尚未部署到 Cloudflare，真實 D1 與 LINE 登入待驗收，見 site/README.md |
 | 固定收款入口 | 早期需求，尚待設計 | 付款方式未定 |
 | GitHub 試用版與共用服務 | 有靜態檔及伺服器程式 | 本次無法確認公開網址、發布版本或持久化部署 |
 
@@ -65,6 +66,9 @@
 | client/app.js | 畫面、事件、身分、LIFF、配對、伺服器請求與本機模式 |
 | client/index.html、style.css、art.js | 頁面骨架、樣式、圖形 |
 | worker/index.js | fetch、身分驗證、交易、Webhook、LINE 回覆、帳本讀寫 |
+| site/ | 正式版網站。worker.js 為登入與後台 API，store.js 與 schema.sql 為資料庫，client/ 為登入頁與後台介面，dev.mjs 供本機預覽 |
+| worker/line.js | LINE 身分與私訊，Node 版與正式版共用 |
+| wrangler.jsonc | Cloudflare 部署設定，database_id 由屋主填入 |
 | server.mjs、scripts/file-store.mjs | 啟動時建置、Node HTTP 轉接、單檔持久化 |
 | drizzle/0000_club.sql | Worker 的 club 表，單一帳本列，採 revision 比對更新 |
 | line-setup.mjs、setup/、scripts/line-*.mjs | 本機設定、連線檢查、模擬演練 |
@@ -95,11 +99,14 @@ club / pdf 要求 x-table-user 為 32 位十六進位瀏覽器識別。依情境
 | 單機／靜態 | TableDay.html 或 docs/index.html，OFFLINE=true，localStorage 前綴 tableday3: | 試用、示範、匯出與本機還原。換瀏覽器或網域不共享，登入不搬移單機資料 |
 | Node | Start-Windows.cmd 或 node server.mjs，預設 http://127.0.0.1:8787 | 切到正式空間使用共用帳本，示範仍為瀏覽器資料。無金鑰本機可有屋主權限，勿直接公開 |
 | LINE 單人測試 | Start-LINE.cmd 或 node line-setup.mjs，http://127.0.0.1:8788/setup | 先按本機試跑，預期 3 席、300 元。真實單人模式限制測試者，獨立帳本 |
-| Worker | dist/server/index.js 搭配 DB 與建表 SQL | 另備的部署入口。Node 專用登入與測試模式不能直接視為已支援 |
+| 正式版網站 | wrangler.jsonc、dist/site，Cloudflare Workers 與 D1。本機以 npm run site 執行，資料在 .data/site.sqlite | 共用服務的建議方式。每筆紀錄一列，寫入以 ledger.revision 防止覆寫。三個月前已結清的帳目自動封存 |
+| Worker（舊） | dist/server/index.js 搭配 DB 與建表 SQL | 另備的部署入口。Node 專用登入與測試模式不能直接視為已支援 |
 
 Node 預設 .data/club.json，可用 TABLEDAY_DB 指向持久磁碟。一份帳本只用一個 Node 行程，README 標示約 1.9 MB。上線前驗證備份還原、重啟保留、容量與存取限制。不要把正式資料放在靜態網站。
 
 ## 6. LINE 接續設定
+
+以下為 Node 版設定。正式版網站改用伺服器端 LINE Login，不需 LIFF，設定名稱見 site/README.md。
 
 - 已有官方帳號的規劃，尚無本次可驗證的正式連線結果。網站登入與 Messaging API 私訊分開測試。成本偏好為免費或低成本，尚未確認主機、推送額度及費用，選型前查當期方案。
 - Node 對外需 HTTPS PUBLIC_URL、至少 24 字元 ADMIN_KEY 和反向代理。HOST、PORT 依主機設定。一般啟動不自動讀 .env，Node 22／24 可用 node --env-file=.env server.mjs。設定名稱見 .env.example，密鑰只在受控環境填。
@@ -113,7 +120,7 @@ Node 預設 .data/club.json，可用 TABLEDAY_DB 指向持久磁碟。一份帳�
 
 ~~~sh
 node scripts/build.mjs
-node --test tests/club.test.mjs tests/line.test.mjs
+node --test tests/club.test.mjs tests/line.test.mjs tests/site.test.mjs
 node scripts/validate-artifact.mjs
 ~~~
 
@@ -138,7 +145,7 @@ node scripts/validate-artifact.mjs
 
 提醒案例：同一人兩場 100、200 元及外送 145 元，合計 445 元。200 元已送審後，待繳提醒為 245 元，待審 200 元分開顯示。全部結清後不再通知。其他會員即使取得同一連結也不能看到這些明細。網頁版已納入 tests/club.test.mjs，LINE 通知仍待開發。
 
-屋主已決定提醒由人工觸發、不排程，並可一次核銷多筆。尚待決定可接受的主機成本。先做網頁預覽與測試替身可避免誤發。多人協作建議將 core.js 與資料升級交同一負責人整合，前端、LINE、部署分工，先約定 action、回傳欄位及失敗狀態。每次修改補對應測試並記下版本、相容性與回復方式。
+屋主已決定提醒由人工觸發、不排程，並可一次核銷多筆。主機以免費為原則，採 Cloudflare Workers 與 D1 免費方案。先做網頁預覽與測試替身可避免誤發。多人協作建議將 core.js 與資料升級交同一負責人整合，前端、LINE、部署分工，先約定 action、回傳欄位及失敗狀態。每次修改補對應測試並記下版本、相容性與回復方式。
 
 ## 9. 可直接貼給下一位 Agent
 

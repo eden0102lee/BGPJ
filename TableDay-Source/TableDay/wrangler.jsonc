@@ -1,0 +1,15 @@
+{
+  // 正式版部署設定。步驟見 site/README.md。
+  "name": "tableday",
+  "main": "dist/site/worker.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "build": { "command": "node scripts/build.mjs" },
+  "assets": { "directory": "./dist/site/public", "run_worker_first": ["/api/*"] },
+  "d1_databases": [
+    // D1 資料庫 tableday（亞太區）。ID 不是機密。改用其他帳號時換成該帳號的 Database ID。
+    { "binding": "DB", "database_name": "tableday", "database_id": "9fccf059-54cb-4b2d-9729-369d5d45fea9" }
+  ],
+  "observability": { "enabled": true }
+}

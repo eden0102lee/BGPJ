@@ -39,6 +39,8 @@ function tableDay(){
     s.reminders??=[]
     s.wishes??=[]
     s.ratios??={}
+    s.closed??={}
+    s.reopened??={}
     // Existing narrowly scoped staff are not silently granted wider publishing rights.
     for(const m of s.members){
       if(m.role==='manager')m.role='super'
@@ -96,8 +98,13 @@ function tableDay(){
   function bill(o){
     return [o.shop+' ｜ '+o.date,...shares(o).map(r=>r.name+'　'+cash(r.amount)+'（餐點 '+cash(r.base)+'，分攤 '+(r.fee<0?'−':'+')+cash(Math.abs(r.fee))+'）'),'合計 '+cash(o.total)+'・'+(o.method==='ratio'?'依餐費比例':'按人均分')+'，不含入場費'].join('\n')
   }
+  // Settled records from older months can be stored away (production site only). See archivable().
+  function openMonth(s,date){
+    if(s.archivedBefore&&date<s.archivedBefore&&!s.reopened?.[date.slice(0,7)])fail(date.slice(0,7)+' 的帳目已封存，請屋主先在後台重新開啟這個月份。')
+  }
   function addOrder(s,raw,source='pdf'){
     if(!validDate(raw.date)||!Array.isArray(raw.items)||!raw.items.length||raw.items.length>100||!Array.isArray(raw.fees)||raw.fees.length>40)fail('請確認日期與品項。')
+    openMonth(s,raw.date)
     const o={id:uid(),source,shop:clean(raw.shop,90),date:raw.date,clock:clean(raw.clock||'',5,true),method:raw.method==='ratio'?'ratio':'equal',paid:[],items:raw.items.map(i=>({name:clean(i.name,36),label:clean(i.label,160),qty:num(i.qty,1,999),amount:num(i.amount)})),fees:raw.fees.map(f=>({label:clean(f.label,38),amount:num(f.amount,-100000000)}))}
     if(o.clock&&!/^([01]\d|2[0-3]):[0-5]\d$/.test(o.clock))fail('請檢查訂單時間。')
     o.subtotal=o.items.reduce((a,x)=>a+x.amount,0)
@@ -124,6 +131,13 @@ function tableDay(){
     if(!m){m={id:uid(),name,user,kind,role:'member'};s.members.push(m)}
     else if(kind==='line'||kind==='sim'||m.kind==='web'){m.name=name;m.kind=kind}
     return m
+  }
+  // Move a member to another sign-in identity. Member and seat ids stay, so bills and claims stay too.
+  function rebind(s,m,user,name=m.name){
+    for(const e of s.events)for(const seat of [...e.people,...e.waitlist]){
+      if(seat.user===m.user){seat.user=user;seat.name=name}
+    }
+    m.user=user
   }
   function seedProfiles(s){
     upgrade(s)
@@ -157,6 +171,7 @@ function tableDay(){
   }
   function validEvent(s,data,old=null){
     if(!data||!validDate(data.date)||!timeOK(data.start)||!timeOK(data.end)||data.start>=data.end)fail('起訖時間需為 10 分鐘間隔且結束晚於開始。')
+    if(old?.date!==data.date)openMonth(s,data.date)
     const e={title:clean(data.title,40),place:venue,date:data.date,start:data.start,end:data.end,art:num(data.art,0,3),cap:num(data.cap,1,100),fee:num(data.fee,0,10000000),note:clean(data.note||'',220,true),closed:!!old&&!!data.closed}
     if(old)e.code=old.code
     if(old&&seats(old)>e.cap)fail('人數上限不能低於已報名人數。')
@@ -181,36 +196,49 @@ function tableDay(){
   }
   const pending=(s,ref)=>s.claims.find(c=>c.ref===ref&&c.state==='pending')
   const lockedOrder=(s,o)=>o.paid.length||s.claims.some(c=>c.order===o.id&&c.state==='pending')
-  function bills(s,m){
-    if(!m||m.role==='owner')return []
-    const rows=[]
+  // References under review, gathered once so that long ledgers are not rescanned for every row.
+  const waitingRefs=s=>new Set(s.claims.filter(c=>c.state==='pending').map(c=>c.ref))
+  // One pass over the ledger for any number of members.
+  function billsFor(s,members,waiting=waitingRefs(s)){
+    const byUser=new Map(members.map(m=>[m.user,[]])),byMember=new Map(members.map(m=>[m.id,byUser.get(m.user)]))
     for(const e of s.events){
-      const p=e.people.find(p=>p.user===m.user)
-      if(!p||e.cancelled||p.free||!e.fee)continue
-      rows.push({ref:p.id,kind:'入場費',title:e.title,date:e.date,code:e.code,count:party(p),single:e.fee,amount:e.fee*party(p),paid:p.paid})
-    }
-    for(const o of s.orders){
-      for(const link of o.links||[]){
-        if(link.member!==m.id)continue
-        const r=shares(o).find(r=>r.name===link.name)
-        if(r&&r.amount)rows.push({ref:link.id||o.id,kind:'外送費',title:o.shop+' · '+link.name,date:o.date,amount:r.amount,paid:r.paid,order:o.id,diner:r.name})
+      if(e.cancelled||!e.fee)continue
+      const seen=new Set()
+      for(const p of e.people){
+        const rows=byUser.get(p.user)
+        if(!rows||seen.has(p.user))continue
+        seen.add(p.user)
+        if(!p.free)rows.push({ref:p.id,kind:'入場費',title:e.title,date:e.date,code:e.code,count:party(p),single:e.fee,amount:e.fee*party(p),paid:p.paid})
       }
     }
-    return rows.map(r=>({...r,waiting:!!pending(s,r.ref)})).sort((a,b)=>b.date.localeCompare(a.date))
+    for(const o of s.orders){
+      const links=(o.links||[]).filter(l=>byMember.has(l.member))
+      if(!links.length)continue
+      const split=shares(o)
+      for(const link of links){
+        const r=split.find(r=>r.name===link.name)
+        if(r&&r.amount)byMember.get(link.member).push({ref:link.id||o.id,kind:'外送費',title:o.shop+' · '+link.name,date:o.date,amount:r.amount,paid:r.paid,order:o.id,diner:r.name})
+      }
+    }
+    for(const [id,rows] of byMember)byMember.set(id,rows.map(r=>({...r,waiting:waiting.has(r.ref)})).sort((a,b)=>b.date.localeCompare(a.date)))
+    return byMember
   }
+  const bills=(s,m)=>!m||m.role==='owner'?[]:billsFor(s,[m]).get(m.id)
   const total=rows=>rows.reduce((n,r)=>n+r.amount,0)
   // Unpaid bills by member. Claims under review are counted apart and never chased.
   function dues(s){
+    const all=billsFor(s,s.members)
     return s.members.map(m=>{
-      const open=bills(s,m).filter(b=>!b.paid),rows=open.filter(b=>!b.waiting),waiting=open.filter(b=>b.waiting)
+      const open=all.get(m.id).filter(b=>!b.paid),rows=open.filter(b=>!b.waiting),waiting=open.filter(b=>b.waiting)
       return {id:m.id,name:m.name,rows,total:total(rows),waiting:waiting.length,waitingTotal:total(waiting),reminded:s.reminders.find(r=>r.member===m.id)?.sent||''}
     }).filter(d=>d.rows.length)
   }
   // Money owed under a name with no member account: nobody can be reminded until it is linked.
   function unlinkedDues(s){
-    const seated=s.events.filter(e=>!e.cancelled&&e.fee).flatMap(e=>e.people.filter(p=>!p.paid&&!p.free&&!actor(s,p.user))
+    const users=new Set(s.members.map(m=>m.user)),ids=new Set(s.members.map(m=>m.id))
+    const seated=s.events.filter(e=>!e.cancelled&&e.fee).flatMap(e=>e.people.filter(p=>!p.paid&&!p.free&&!users.has(p.user))
       .map(p=>({kind:'入場費',name:p.name,title:e.title,date:e.date,amount:e.fee*party(p)})))
-    const eaten=s.orders.flatMap(o=>shares(o).filter(r=>!r.paid&&r.amount&&!o.links?.some(l=>l.name===r.name&&byId(s,l.member)))
+    const eaten=s.orders.flatMap(o=>shares(o).filter(r=>!r.paid&&r.amount&&!o.links?.some(l=>l.name===r.name&&ids.has(l.member)))
       .map(r=>({kind:'外送費',name:r.name,title:o.shop,date:o.date,amount:r.amount})))
     return [...seated,...eaten].sort((a,b)=>b.date.localeCompare(a.date))
   }
@@ -344,20 +372,27 @@ function tableDay(){
     return item.code||item.id
   }
   const categories=['場地費','桌遊支出','雜項']
-  function actuals(s,month){
-    const expenses=s.expenses.filter(x=>x.date.startsWith(month)).sort((a,b)=>b.date.localeCompare(a.date))
-    const income=s.events.filter(e=>!e.cancelled&&e.date.startsWith(month)).map(e=>({
+  function byMonth(s){
+    const months=new Map(),at=d=>{const k=d.slice(0,7);return months.get(k)||months.set(k,{expenses:[],events:[]}).get(k)}
+    for(const x of s.expenses)at(x.date).expenses.push(x)
+    for(const e of s.events)if(!e.cancelled)at(e.date).events.push(e)
+    return months
+  }
+  function actuals(months,month,closed){
+    const rows=months.get(month)||{expenses:[],events:[]}
+    const expenses=[...rows.expenses].sort((a,b)=>b.date.localeCompare(a.date))
+    const income=[...(closed[month]||[]),...rows.events.map(e=>({
       date:e.date,title:e.title,code:e.code,amount:e.fee*e.people.reduce((n,p)=>n+(p.paid&&!p.free?party(p):0),0),
       due:e.fee*e.people.reduce((n,p)=>n+(p.free?0:party(p)),0),fee:e.fee,count:seats(e)
-    })).sort((a,b)=>b.date.localeCompare(a.date))
+    }))].sort((a,b)=>b.date.localeCompare(a.date))
     const paid=income.reduce((n,e)=>n+e.amount,0),spent=expenses.reduce((n,x)=>n+x.amount,0)
     return {expenses,income,paid,spent,net:paid-spent}
   }
-  function monthReport(s,month){
+  function monthReport(s,month,months=byMonth(s)){
     if(!validDate(month+'-01'))fail('月份不正確。')
-    const current=actuals(s,month)
+    const current=actuals(months,month,s.closed||{})
     const previousMonth=plus(month+'-01',-1).slice(0,7)
-    const previous=actuals(s,previousMonth)
+    const previous=actuals(months,previousMonth,s.closed||{})
     const budget=previous.paid,expenses=current.expenses
     const ratios=s.ratios[month]||[50,30,20]
     const unit=budget%100===0?100:1
@@ -368,6 +403,22 @@ function tableDay(){
     for(let k=0;k<remain;k++)amounts[rank[k]]++
     const cats=categories.map((label,i)=>({label,ratio:ratios[i],plan:amounts[i]*unit,spent:expenses.filter(x=>x.cat===i).reduce((a,x)=>a+x.amount,0)}))
     return {month,...current,previousMonth,previousNet:previous.net,previousSpent:previous.spent,budget,cats,ratios}
+  }
+  // Older, fully settled records. Anything unpaid or under review stays in daily use however old it is.
+  function archivable(s,before){
+    const waiting=waitingRefs(s),old=d=>d<before&&!s.reopened[d.slice(0,7)]
+    return {
+      events:s.events.filter(e=>old(e.date)&&!e.people.some(p=>waiting.has(p.id)||!e.cancelled&&e.fee&&!p.paid&&!p.free)),
+      orders:s.orders.filter(o=>old(o.date)&&!s.claims.some(c=>c.order===o.id&&c.state==='pending')&&shares(o).every(r=>r.paid||!r.amount)),
+      claims:s.claims.filter(c=>c.state!=='pending'&&old((c.decided||c.sent).slice(0,10))),
+      proposals:s.proposals.filter(p=>p.state!=='pending'&&old((p.decided||p.sent).slice(0,10)))
+    }
+  }
+  // Month totals keep one short line per stored event, so reports and next month's budget stay exact.
+  function closeMonths(s,{events,orders}){
+    for(const x of [...events,...orders])s.closed[x.date.slice(0,7)]??=[]
+    const months=byMonth({expenses:[],events})
+    for(const month of months.keys())s.closed[month].push(...actuals(months,month,{}).income)
   }
   function dinerAlias(list,name){
     return list?.find(x=>norm(x.name)===norm(name))
@@ -613,32 +664,33 @@ function tableDay(){
     return '已更新名單。'
   }
   function paymentRecords(s){
-    return [...s.events.filter(e=>!e.cancelled).flatMap(e=>e.people.map(p=>({date:e.date,title:e.title,kind:'入場費',name:p.name,count:party(p),amount:p.free?0:e.fee*party(p),state:p.free||!e.fee?'免收費':p.paid?'已收費':pending(s,p.id)?'待核銷':'未收費'}))),
-      ...s.orders.flatMap(o=>shares(o).map(r=>({date:o.date,title:o.shop,kind:'外送費',name:r.name,count:1,amount:r.amount,state:r.paid?'已收費':o.links?.some(l=>l.name===r.name&&pending(s,l.id))?'待核銷':'未收費'})))].sort((a,b)=>b.date.localeCompare(a.date))
+    const waiting=waitingRefs(s)
+    return [...s.events.filter(e=>!e.cancelled).flatMap(e=>e.people.map(p=>({date:e.date,title:e.title,kind:'入場費',name:p.name,count:party(p),amount:p.free?0:e.fee*party(p),state:p.free||!e.fee?'免收費':p.paid?'已收費':waiting.has(p.id)?'待核銷':'未收費'}))),
+      ...s.orders.flatMap(o=>shares(o).map(r=>({date:o.date,title:o.shop,kind:'外送費',name:r.name,count:1,amount:r.amount,state:r.paid?'已收費':o.links?.some(l=>l.name===r.name&&waiting.has(l.id))?'待核銷':'未收費'})))].sort((a,b)=>b.date.localeCompare(a.date))
   }
   function view(s,user,admin){
     upgrade(s)
-    const me=admin?owner:actor(s,user),caps=rights(me?.role)
+    const me=admin?owner:actor(s,user),caps=rights(me?.role),open=s.claims.filter(c=>c.state==='pending'),waiting=new Set(open.map(c=>c.ref))
     const events=s.events.map(e=>{
       const manage=canManage(me,e)
       const {waitlist,...rest}=e
       return {...rest,manage,headcount:seats(e),people:e.people.map(p=>{
         if(!manage&&p.user!==user)return {}
         const {user:identity,...other}=p
-        return {...other,manual:identity?.startsWith('manual-'),mine:identity===user,waiting:!!pending(s,p.id)}
+        return {...other,manual:identity?.startsWith('manual-'),mine:identity===user,waiting:waiting.has(p.id)}
       }),waitCount:waitlist.length,waitlist:waitlist.filter(p=>manage||p.user===user).map(({user:identity,...p})=>({...p,mine:identity===user})),waitPosition:waitlist.findIndex(p=>p.user===user)+1}
     })
-    const months=new Set([day().slice(0,7),...s.events.map(e=>e.date.slice(0,7)),...s.expenses.map(x=>x.date.slice(0,7)),...Object.keys(s.ratios)])
+    const months=new Set([day().slice(0,7),...s.events.map(e=>e.date.slice(0,7)),...s.expenses.map(x=>x.date.slice(0,7)),...Object.keys(s.ratios),...Object.keys(s.closed)])
     // Include an otherwise empty month immediately after the last transaction.
     for(const m of [...months]){
       const next=plus(m+'-01',32).slice(0,7)
       if(validDate(next+'-01'))months.add(next)
     }
-    const reports=Object.fromEntries([...months].map(m=>[m,monthReport(s,m)]))
-    const orders=s.orders.filter(o=>admin||!!me&&o.creator===me.id).map(o=>({...o,locked:lockedOrder(s,o),waiting:s.claims.filter(c=>c.order===o.id&&c.state==='pending').map(c=>c.ref)}))
+    const ledger=byMonth(s),reports=Object.fromEntries([...months].map(m=>[m,monthReport(s,m,ledger)]))
+    const orders=s.orders.filter(o=>admin||!!me&&o.creator===me.id).map(o=>{const refs=open.filter(c=>c.order===o.id).map(c=>c.ref);return {...o,locked:o.paid.length||refs.length>0,waiting:refs}})
     const dinerAliases=s.dinerAliases.filter(x=>me&&x.user===me.id&&byId(s,x.member))
       .map(({id,name,member})=>({id,name,member,display:byId(s,member).name}))
-    return {events,admin,dinerAliases,me:me?tag(me):null,caps,orders,reports,contacts:admin||caps.publish||orders.length?s.members.map(m=>({id:m.id,name:m.name})):[],invite:admin?s.invite:'',next:admin?s.next:null,
+    return {events,admin,dinerAliases,closedMonths:Object.keys(s.closed).sort().reverse(),me:me?tag(me):null,caps,orders,reports,contacts:admin||caps.publish||orders.length?s.members.map(m=>({id:m.id,name:m.name})):[],invite:admin?s.invite:'',next:admin?s.next:null,
       members:admin?s.members.map(tag):[],history:admin?s.history.slice(0,100):[],bills:bills(s,me),reminder:reminderFor(s,me),usualMethod:usualMethod(s,me),wishes:wishList(s,me,admin),dues:caps.money?dues(s):[],unlinkedDues:caps.money?unlinkedDues(s):[],
       paymentRecords:caps.paymentRead?paymentRecords(s):[],claims:s.claims.filter(c=>caps.money||c.author===me?.id),
       proposals:s.proposals.filter(p=>caps.requests||p.author===me?.id)}
@@ -790,5 +842,5 @@ function tableDay(){
     if(!admin)out.push(['申請開團','開團 教學'])
     return out.slice(0,13)
   }
-  return {wishLimit,payMethods,dinerAlias,suggestedMembers,defaultFee,canManage,seats,party,categories,monthReport,R,uid,fresh,demo,names,day,plus,clock,validDate,dateText,status,cash,apply,view,join,sorted,bot,addOrder,shares,bill,info,upgrade,roles,venue,actor,register,rights,queue,personas,seedProfiles,quick,conflict,ref,timeOK,stateName,lineEndpoint}
+  return {wishLimit,payMethods,dinerAlias,suggestedMembers,defaultFee,canManage,seats,party,categories,monthReport,R,uid,fresh,demo,names,day,plus,clock,validDate,dateText,status,cash,apply,view,join,sorted,bot,addOrder,shares,bill,info,upgrade,roles,venue,actor,byId,register,rebind,dues,bills,paymentRecords,archivable,closeMonths,rights,queue,personas,seedProfiles,quick,conflict,ref,timeOK,stateName,lineEndpoint}
 }

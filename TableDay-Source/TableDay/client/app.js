@@ -13,7 +13,7 @@ let initialEvent=hash.get('event')||query.get('event')||''
 const token=storage.get('user')||C.uid()
 let adminKey=''
 try{adminKey=sessionStorage.getItem('tableday-admin')||''}catch{}
-let asFriend=false,live=null,raw,db,mode=invite?'live':storage.get('mode')||'demo',page=0,focus=day(),month=focus.slice(0,7),filter='全部',q='',showSearch=false,more=false,who=0,chat=[],modal='',timer,previous,waiting=false,feeFilter='',uploading=false
+let asFriend=false,live=null,raw,db,mode=HOSTED||invite?'live':storage.get('mode')||'demo',page=0,focus=day(),month=focus.slice(0,7),filter='全部',q='',showSearch=false,more=false,who=0,chat=[],modal='',timer,previous,waiting=false,feeFilter='',uploading=false
 const tabs=['活動總覽','場地時段','收費管理','外送分帳','審核中心','我的帳單','許願樹'], symbols=['grid','calendar','wallet','food','list','wallet','tree'],personas=C.personas
 const activeUser=()=>asFriend?'sim-'+who:'local-owner'
 let reviewPane='',wishPane='all',lineSdk=null,dmLast='',lineRequested=false
@@ -27,6 +27,7 @@ const empty=(t,icon='calendar',cta='')=>`<div class="empty">${ic(icon,32)}<span>
 function notice(text){toast.textContent=text;toast.classList.add('show');clearTimeout(timer);timer=setTimeout(()=>toast.classList.remove('show'),3500)}
 function problem(e){let el=$('#issue');if(el){el.textContent=e.message||e;el.hidden=false;el.scrollIntoView({block:'nearest'})}else notice(e.message||e)}
 async function request(a,pdf=false){
+  if(HOSTED)return hostedRequest(a)
   const idToken=lineRequested&&lineSdk?.getIDToken()
   if(a.type==='bindLine'&&idToken!==previewToken)throw Error('LINE 帳號已變更，請重新登入。')
   if(lineRequested&&!idToken)throw Error('請登入 LINE 後再試。')
@@ -81,7 +82,7 @@ function trialSwitch(id='trial'){
 }
 function header(){
   const count=C.queue(db).length
-  return `<header><div class="bar wrap"><button data-act="page:0" class="brand">${logo}<span><b>揪一桌</b><small>${C.venue}</small></span></button><nav aria-label="主要選單" class="${navPages().length>6?'many':''}">${navPages().map(i=>`<button data-act="page:${i}" class="tab ${page===i?'on':''}" aria-current="${page===i?'page':'false'}">${ic(symbols[i],19)}${i===4&&!db.admin?'開團需求':tabs[i]}${i===4&&count?'<sup>'+count+'</sup>':''}</button>`).join('')}</nav><div class="user">${raw?btn('chat','<span>LINE 私訊</span>','line','linebtn','aria-label="LINE 模擬私訊"'):''}<button data-act="account" class="account" aria-label="我的空間">${avatar('',asFriend?who:1)}<span>${h(db.me?.name||'我的空間')} · ${h(roleName())}</span>${ic('down',16)}</button></div></div></header>
+  return `<header><div class="bar wrap"><button data-act="page:0" class="brand">${logo}<span><b>揪一桌</b><small>${C.venue}</small></span></button><nav aria-label="主要選單" class="${navPages().length>6?'many':''}">${navPages().map(i=>`<button data-act="page:${i}" class="tab ${page===i?'on':''}" aria-current="${page===i?'page':'false'}">${ic(symbols[i],19)}${i===4&&!db.admin?'開團需求':tabs[i]}${i===4&&count?'<sup>'+count+'</sup>':''}</button>`).join('')}</nav><div class="user">${raw?btn('chat','<span>LINE 私訊</span>','line','linebtn','aria-label="LINE 模擬私訊"'):HOSTED&&db.admin?'<a class="btn outline small adminlink" href="/admin">後台</a>':''}<button data-act="account" class="account" aria-label="我的空間">${avatar('',asFriend?who:1)}<span>${h(db.me?.name||'我的空間')} · ${h(roleName())}</span>${ic('down',16)}</button></div></div></header>
   ${!raw&&db.lineTest?'<section class="trialbar"><div class="wrap split"><b>LINE 單人測試 · 獨立測試帳本</b><span>僅回覆指定帳號的私訊</span></div></section>':''}
   ${raw&&mode==='demo'?`<section class="trialbar"><div class="wrap split"><div class="inline"><b>示範模式</b><span>切換 LINE 身分，試跑報名、送審與核銷</span></div>${trialSwitch()}</div></section>`:''}`
 }
@@ -145,7 +146,7 @@ function report(){
 function payments(){
  const es=onDay(focus),r=report(),[a,b]=r.ratios
   const records=(db.paymentRecords||[]).filter(x=>x.date.startsWith(focus.slice(0,7)))
-  const readLedger=db.caps.paymentRead?'<section class="panel"><h3>全月付款紀錄</h3><p class="hint">入場費與外送費分列'+(!db.admin?'，超級玩家僅能查閱。':'。')+'</p>'+records.map(r=>'<div class="ledgerrow"><div><b>'+h(r.name)+' · '+h(r.title)+'</b><small>'+h(r.date)+' · '+h(r.kind)+(r.count>1?' · '+r.count+' 人':'')+'</small></div><strong>'+cash(r.amount)+'</strong><span class="tag">'+h(r.state)+'</span></div>').join('')+'</section>':''
+  const readLedger=db.caps.paymentRead?'<section class="panel"><h3>全月付款紀錄</h3><p class="hint">入場費與外送費分列'+(!db.admin?'，超級玩家僅能查閱。':'。')+'</p>'+(HOSTED&&db.closedMonths.includes(r.month)?btn('history:'+r.month,'查看這個月已封存的紀錄','list','link'):'')+records.map(r=>'<div class="ledgerrow"><div><b>'+h(r.name)+' · '+h(r.title)+'</b><small>'+h(r.date)+' · '+h(r.kind)+(r.count>1?' · '+r.count+' 人':'')+'</small></div><strong>'+cash(r.amount)+'</strong><span class="tag">'+h(r.state)+'</span></div>').join('')+'</section>':''
  const summary=`<div class="columns budget"><section class="panel"><div class="split"><h3>${r.month} 入場費預算</h3>${db.admin?btn('ratios','調整比例','filter','link'):''}</div>
  <div class="budgetBody"><div class="donut" style="--a:${a}%;--b:${a+b}%"><div><small>本月預算</small><b>${cash(r.budget)}</b></div></div>
  <div class="budgetList"><div class="budgetLine labels"><span>支出用途</span><span>預算</span><span>實際支出</span></div>${r.cats.map((c,i)=>`<div class="budgetLine"><b><i class="dot cat${i}"></i>${c.label} ${c.ratio}%</b><span>${cash(c.plan)}</span><strong class="${c.spent>c.plan?'danger':''}">${cash(c.spent)}</strong></div>`).join('')}</div></div><p class="hint">本月預算按 ${r.previousMonth} 實收入場費分配，本月收支不影響預算。外送分帳另計。</p></section>
@@ -385,7 +386,7 @@ function myPage(){
    return `<section class="panel mybill"><div class="split"><div class="inline">${ic(b.code?'calendar':'food',22)}<h3>${h(b.title)}</h3></div><b>${cash(b.amount)}</b></div>
    <p>${b.date} · ${b.kind}${b.count>1?'（含同行共 '+b.count+' 人）':''} · #${C.ref(b.ref)}</p>${recent?.state==='rejected'&&!b.paid?'<p class="danger">退回原因 · '+h(recent.reason)+'</p>':''}
    <div class="split"><span class="tag ${b.paid?'open':'full'}">${b.paid?'已確認收款':b.waiting?'待核銷':'待付款'}</span>${b.waiting?btn('withdraw:claim:'+recent.id,'撤回申請','','link'):b.paid?'':btn('claim:'+b.ref,'我已付款，申請核銷','check','primary small')}</div></section>`
- }).join('')||empty('目前沒有帳單。報名或連結外送餐點後會出現在這裡。','wallet')}</div>
+ }).join('')||empty('目前沒有帳單。報名或連結外送餐點後會出現在這裡。','wallet')}${HOSTED&&db.closedMonths.length?btn('history:'+db.closedMonths[0],'查看更早的帳單','list','outline wide'):''}</div>
  <aside><div class="panel">${whoLabel()}<p>會員編號 · ${db.me?C.ref(db.me.id):''}</p><p class="hint">已付費但沒看到帳單時，請提供這組編號給屋主或外送發起人，確認會員連結。</p></div>${summary(onDay(day()))}</aside></div>`
 }
 function requestCard(row,mine=false){
@@ -442,7 +443,7 @@ function render(){
    return
  }
  if(!navPages().includes(page))page=0
- root.innerHTML=header()+`<main class="wrap">${[home,schedule,payments,delivery,reviewPage,myPage,wishPage][page]()}</main><footer>揪一桌<span>·</span>${mode==='demo'?'示範模式，資料保存在此瀏覽器':OFFLINE?'單機模式，資料保存在此瀏覽器':'連線模式'}<span>·</span>台北時間</footer>`
+ root.innerHTML=header()+`<main class="wrap">${[home,schedule,payments,delivery,reviewPage,myPage,wishPage][page]()}</main><footer>揪一桌<span>·</span>${mode==='demo'?'示範模式，資料保存在此瀏覽器':HOSTED?C.venue:OFFLINE?'單機模式，資料保存在此瀏覽器':'連線模式'}<span>·</span>台北時間</footer>`
 }
 function goto(p,d=day()){
  page=p;focus=d;month=d.slice(0,7);filter='全部';showSearch=false;more=false;q='';close();render();scrollTo(0,0)
@@ -491,6 +492,7 @@ function detail(code){
 }
 function account(){
  const me=db.me
+ if(HOSTED)return hostedAccount()
  show('我的空間',`${whoLabel()}<p class="hint">${roleName()}${!db.admin&&me?' · 會員編號 '+C.ref(me.id):''}</p>
  <div class="tip">${ic('info')}<p>${mode==='demo'?'示範模式會保留這台裝置的試跑內容，與正式資料分開。':OFFLINE?'目前使用此瀏覽器儲存。多人登入和真實 LINE 需連接伺服器版。':'資料由網站同步儲存。'}</p></div>
  ${!db.admin?btn('myrequests','我的申請','list','outline wide')+btn('page:5','我的帳單','wallet','outline wide'):''}
@@ -501,6 +503,7 @@ function account(){
  btn('backup','匯出資料備份','copy','outline wide')+(raw?'<label class="btn outline wide">'+ic('upload')+'還原本機備份<input class="sr" type="file" id="restore" accept=".json"></label>':'')+btn('setup','LINE 串接資料','line','outline wide'):''}`)
 }
 function setup(){
+ if(HOSTED)return location.assign('/admin#system')
  const local=!!live?.localLineSetup
  const link=(url,label,style='outline')=>`<a class="btn ${style} wide lineLink" href="${h(url)}" target="_blank" rel="noopener noreferrer">${label} ↗</a>`
  const tip=local?'目前是獨立測試帳本。請到本機設定頁確認驗證結果與私訊回覆次數。':OFFLINE?'此單機檔不會連到 LINE。請在本機設定頁填密鑰，單機資料不會上傳。':live?.connected?'伺服器已填入 LINE 設定，請另行驗證 Webhook 及對話。':'目前使用伺服器版。請在伺服器設定頻道金鑰，或另外啟動本機單人測試。'
@@ -532,8 +535,8 @@ function share(code){
     const message=(e?C.info(e)+'\n':'')+'請由指定測試帳號私訊「'+(e?'參加 '+code:'活動')+'」。'+(db.lineEnabled?'\n'+location.origin+'/#invite='+db.invite+(e?'&event='+code:''):'')
     show('單人測試',`<p>只開放給指定測試者，其他朋友暫時無法使用。</p><textarea rows="7" readonly id="sharetext">${h(message)}</textarea>${btn('copytext','複製測試內容','copy','primary wide')}`);return
  }
- const value=(e?C.info(e)+'\n'+(e.note||'')+'\n':'')+(online?location.origin+'/#invite='+db.invite+(e?'&event='+code:'')+'\n\n加入官方帳號後，私訊傳送以下指令\n加入 '+db.invite:e?'請私訊助手「參加 '+code+'」，如有同行者可用「參加 '+code+' +2」。':'')
- show('邀請朋友',`<p>${online?'持有邀請連結或指令即可加入。請只交給信任的朋友。':'目前可複製活動內容，並在模擬私訊試跑。'}</p><textarea rows="7" readonly id="sharetext">${h(value)}</textarea>${btn('copytext','複製內容','copy','primary wide')}${e&&raw&&mode==='demo'?btn('askjoin:'+code,'用朋友身分體驗','line','outline wide'):''}`)
+ const value=(e?C.info(e)+'\n'+(e.note||'')+'\n':'')+(online?location.origin+'/#invite='+db.invite+(e?'&event='+code:'')+(!HOSTED||db.lineChat?'\n\n加入官方帳號後，私訊傳送以下指令\n加入 '+db.invite:''):e?'請私訊助手「參加 '+code+'」，如有同行者可用「參加 '+code+' +2」。':'')
+ show('邀請朋友',`<p>${online?'持有邀請連結即可加入。請只交給信任的朋友。':'目前可複製活動內容，並在模擬私訊試跑。'}</p><textarea rows="7" readonly id="sharetext">${h(value)}</textarea>${btn('copytext','複製內容','copy','primary wide')}${e&&raw&&mode==='demo'?btn('askjoin:'+code,'用朋友身分體驗','line','outline wide'):''}`)
 }
 function joinButtons(e){
  const left=e.cap-C.seats(e)
@@ -636,7 +639,7 @@ function openImport(){
  <label class="drop" id="drop">${ic('upload',30)}<strong>選取 PDF 或拖曳至這裡</strong><span>含文字的電子明細 · 5 MB 以內</span><input id="pdffile" type="file" class="sr" accept="application/pdf,.pdf"></label>
  ${mode==='demo'&&db.admin?btn('sample','使用範例收據試算','receipt','outline wide'):''}
  <details><summary>改用明細文字</summary><form id="paste"><textarea name="text" required rows="7" placeholder="貼上從日期、總計到餐點及所有費用的明細文字"></textarea><button class="btn primary wide">整理分帳</button></form></details>
- <p class="hint">${OFFLINE?'PDF 在瀏覽器內處理。':'由此網站的伺服器讀取 PDF。'}只記錄店家、日期、點餐人、品項與金額，不儲存原檔、地址或付款卡號。</p>`,'import')
+ <p class="hint">${OFFLINE||HOSTED?'PDF 在瀏覽器內處理，不會上傳原檔。':'由此網站的伺服器讀取 PDF。'}只記錄店家、日期、點餐人、品項與金額，不儲存原檔、地址或付款卡號。</p>`,'import')
 }
 async function ingest(file,text=''){
  if(uploading)return
@@ -647,7 +650,8 @@ async function ingest(file,text=''){
    if(file){
     if(file.size>5242880)throw Error('檔案超過 5 MB。')
     notice('正在整理電子明細…')
-    if(OFFLINE) text=await C.R.extract(new Uint8Array(await file.arrayBuffer()))
+    if(HOSTED)await loadPdfTools()
+    if(OFFLINE||HOSTED) text=await C.R.extract(new Uint8Array(await file.arrayBuffer()))
     else{
       const data=await request(file,true)
       const o=data.order
@@ -655,7 +659,8 @@ async function ingest(file,text=''){
       return finish(id)
     }
    }
-   const id=await update({type:'receipt',text})
+   // The full text also holds the address and card, so the production site sends only the parsed order.
+   const id=await update(HOSTED?{type:'manual',order:C.R.parse(text),fromPDF:!!file}:{type:'receipt',text})
    finish(id)
  }catch(e){
    const why=/[\u3400-\u9fff]/.test(e.message)?e.message:'無法讀取這份 PDF。請確認檔案可開啟、含有文字且未加密。'
@@ -692,6 +697,7 @@ function downloadCSV(){
 }
 async function action(act,el){
  const [key,id,k]=act.split(':')
+ if(HOSTED&&await hostedAction(key,id))return
  switch(key){
  case 'lineLogout':
    if(lineSdk?.isLoggedIn()&&!lineSdk.isInClient())lineSdk.logout()
@@ -794,6 +800,7 @@ async function action(act,el){
 }
 async function submit(form,submitter){
  const data=new FormData(form),v=Object.fromEntries(data),code=form.dataset.code
+ if(HOSTED&&await hostedSubmit(form.getAttribute('id'),v))return
  // form.id would return the hidden field named "id" where a form has one.
  switch(form.getAttribute('id')){
  case 'matchDiners':{
@@ -977,5 +984,5 @@ function finishLogin(){
  if(db.me&&initialEvent&&event(initialEvent))detail(initialEvent)
 }
 window.addEventListener('storage',ev=>{if(raw&&!modal&&ev.key==='tableday3:'+mode){restore();render()}})
-setInterval(async()=>{if(!raw&&db&&!waiting&&!modal&&!showSearch&&document.visibilityState==='visible'){try{const next=await request({type:'load'});if(!waiting&&!modal&&JSON.stringify(next)!==JSON.stringify(db)){db=live=next;render()}}catch{}}},15000)
-start().catch(problem)
+setInterval(async()=>{if(!raw&&db&&!waiting&&!modal&&!showSearch&&document.visibilityState==='visible'){try{const next=await request({type:'load',stamp:db.stamp});if(!next.unchanged&&!waiting&&!modal&&JSON.stringify(next)!==JSON.stringify(db)){db=live=next;render()}}catch{}}},15000)
+;(HOSTED?hostedStart():start()).catch(problem)
