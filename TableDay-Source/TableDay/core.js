@@ -68,7 +68,21 @@ function tableDay(){
   // even on a read-only load: the next request must see the same reference. Do not
   // change paid links, or guess which diner an ambiguous pending claim belongs to.
   const legacyLinks=o=>(o.links||[]).filter(l=>!l.id)
-  const legacyReview=(o,l)=>!l.id&&!o.paid.includes(l.name)&&legacyLinks(o).length>1
+  const duplicateDiner=(o,l)=>(o.links||[]).filter(x=>x.name===l.name).length>1
+  function legacyClaimLink(o,c,amounts){
+    if(c.order&&c.order!==o.id||c.kind&&c.kind!=='外送費')return null
+    // Include all links, not just those without an id. An old title may point to
+    // an already numbered diner; it must never silently settle another diner.
+    const candidates=(o.links||[]).filter(l=>l.member===c.author&&(!c.title||c.title===o.shop+' · '+l.name))
+    const l=candidates.length===1?candidates[0]:null
+    return l&&!l.id&&!o.paid.includes(l.name)&&amounts.get(l.name)===c.amount?l:null
+  }
+  function dinerNeedsReview(s,o,l,amounts){
+    if(duplicateDiner(o,l))return true
+    if(o.paid.includes(l.name))return false
+    if(s.claims.some(c=>c.state==='pending'&&c.ref===o.id&&!legacyClaimLink(o,c,amounts)))return true
+    return !l.id&&legacyLinks(o).length>1
+  }
   function legacyId(text){
     return [0x811c9dc5,0x9e3779b9,0x85ebca6b,0xc2b2ae35].map(seed=>{
       let h=seed
@@ -85,13 +99,7 @@ function tableDay(){
       if(!open.length||new Set(o.links.map(l=>l.name)).size!==o.links.length)continue
       const previous=s.claims.filter(c=>c.ref===o.id&&c.state!=='approved')
       const amounts=new Map(shares(o).map(r=>[r.name,r.amount]))
-      const matches=previous.map(c=>{
-        if(c.order&&c.order!==o.id)return {c,l:null}
-        const candidates=all.filter(l=>l.member===c.author)
-        const exact=candidates.filter(l=>c.title===o.shop+' · '+l.name)
-        const l=exact.length===1?exact[0]:!c.title&&candidates.length===1?candidates[0]:null
-        return {c,l:l&&open.includes(l)&&amounts.get(l.name)===c.amount?l:null}
-      })
+      const matches=previous.map(c=>({c,l:legacyClaimLink(o,c,amounts)}))
       if(matches.some(({c,l})=>c.state==='pending'&&!l))continue
       for(const l of open){
         const seed=JSON.stringify([o.id,l.name,l.member,o.links.indexOf(l)])
@@ -268,10 +276,10 @@ function tableDay(){
     for(const o of s.orders){
       const links=(o.links||[]).filter(l=>byMember.has(l.member))
       if(!links.length)continue
-      const split=shares(o)
+      const split=shares(o),amounts=new Map(split.map(r=>[r.name,r.amount]))
       for(const link of links){
         const r=split.find(r=>r.name===link.name)
-        if(r&&r.amount)byMember.get(link.member).push({ref:link.id||o.id,kind:'外送費',title:o.shop+' · '+link.name,date:o.date,amount:r.amount,paid:r.paid,order:o.id,diner:r.name,...(legacyReview(o,link)?{needsReview:true}:{})})
+        if(r&&r.amount)byMember.get(link.member).push({ref:link.id||o.id,kind:'外送費',title:o.shop+' · '+link.name,date:o.date,amount:r.amount,paid:r.paid,order:o.id,diner:r.name,...(dinerNeedsReview(s,o,link,amounts)?{needsReview:true}:{})})
       }
     }
     for(const [id,rows] of byMember)byMember.set(id,rows.map(r=>({...r,waiting:!r.paid&&(r.needsReview||waiting.has(r.ref))===true})).sort((a,b)=>b.date.localeCompare(a.date)))
@@ -283,7 +291,7 @@ function tableDay(){
   function dues(s){
     const all=billsFor(s,s.members)
     return s.members.map(m=>{
-      const open=all.get(m.id).filter(b=>!b.paid),rows=open.filter(b=>!b.waiting),waiting=open.filter(b=>b.waiting)
+      const open=all.get(m.id).filter(b=>!b.paid),rows=open.filter(b=>!b.waiting),waiting=open.filter(b=>b.waiting&&!b.needsReview)
       return {id:m.id,name:m.name,rows,total:total(rows),waiting:waiting.length,waitingTotal:total(waiting),reminded:s.reminders.find(r=>r.member===m.id)?.sent||''}
     }).filter(d=>d.rows.length)
   }
@@ -388,7 +396,7 @@ function tableDay(){
   function claimedBill(s,request){
     const r=bills(s,byId(s,request.author)).find(x=>x.ref===request.ref)
     if(r?.needsReview)fail('這筆舊版外送分帳需先退回申請，再由屋主人工核對會員對應。')
-    if(!r||r.paid||r.amount!==request.amount)fail('帳目已變動，請退回申請再核對。')
+    if(!r||r.paid||r.amount!==request.amount||request.kind&&r.kind!==request.kind||request.order&&r.order!==request.order||r.kind==='外送費'&&request.title&&r.title!==request.title)fail('帳目已變動，請退回申請再核對。')
     return r
   }
   function approveClaims(s,me,ids){
@@ -687,9 +695,11 @@ function tableDay(){
       }else if(a.type==='foodPaid'||a.type==='linkFood'){
         if(!shares(o).some(r=>r.name===a.name))fail('找不到點餐人。')
         o.links??=[]
-        const l=o.links.find(l=>l.name===a.name)
-        if(l&&pending(s,l.id||o.id))fail('這筆費用正在核銷，請先到審核中心處理。')
+        const links=o.links.filter(l=>l.name===a.name)
+        if(links.some(l=>pending(s,l.id||o.id)))fail('這筆費用正在核銷，請先到審核中心處理。')
         if(a.type==='foodPaid'){
+          const amounts=new Map(shares(o).map(r=>[r.name,r.amount]))
+          if(links.some(l=>dinerNeedsReview(s,o,l,amounts)))fail('這筆外送分帳需請屋主先人工核對會員對應。')
           o.paid=o.paid.filter(p=>p!==a.name);if(a.on)o.paid.push(a.name)
         }else{
           if(o.paid.includes(a.name))fail('已收款，無法變更連結。')
@@ -722,7 +732,10 @@ function tableDay(){
   function paymentRecords(s){
     const waiting=waitingRefs(s)
     return [...s.events.filter(e=>!e.cancelled).flatMap(e=>e.people.map(p=>({date:e.date,title:e.title,kind:'入場費',name:p.name,count:party(p),amount:p.free?0:e.fee*party(p),state:p.free||!e.fee?'免收費':p.paid?'已收費':waiting.has(p.id)?'待核銷':'未收費'}))),
-      ...s.orders.flatMap(o=>shares(o).map(r=>({date:o.date,title:o.shop,kind:'外送費',name:r.name,count:1,amount:r.amount,state:r.paid?'已收費':o.links?.some(l=>l.name===r.name&&legacyReview(o,l))?'待人工核對':o.links?.some(l=>l.name===r.name&&waiting.has(l.id||o.id))?'待核銷':'未收費'})))].sort((a,b)=>b.date.localeCompare(a.date))
+      ...s.orders.flatMap(o=>{
+        const split=shares(o),amounts=new Map(split.map(r=>[r.name,r.amount]))
+        return split.map(r=>({date:o.date,title:o.shop,kind:'外送費',name:r.name,count:1,amount:r.amount,state:o.links?.some(l=>l.name===r.name&&dinerNeedsReview(s,o,l,amounts))?(r.paid?'已收費（待人工核對）':'待人工核對'):r.paid?'已收費':o.links?.some(l=>l.name===r.name&&waiting.has(l.id||o.id))?'待核銷':'未收費'}))
+      })].sort((a,b)=>b.date.localeCompare(a.date))
   }
   function view(s,user,admin){
     upgrade(s)
@@ -823,9 +836,9 @@ function tableDay(){
       return info(e)+'\n本人與同行共 '+party(p)+' 人，預計 '+(p.arrival||e.start)+' – '+((p.departure||e.end)==='00:00'||overnight(e)&&(p.departure||e.end)<e.start?'隔日 ':'')+(p.departure||e.end)+(p.memo?' · '+p.memo:'')
     }).join('\n\n')||'還沒有報名的活動。'
     if(/^(我的|查|看|查看)?(費用|帳單|賬單|帳款|應付金額)$/.test(text)||/^(我)?(還)?(欠|要付|要繳|要給|需付)多少(錢|元)?$/.test(text)){
-      const open=v.bills.filter(b=>!b.paid),total=arr=>cash(arr.reduce((a,b)=>a+b.amount,0))
+      const open=v.bills.filter(b=>!b.paid),total=arr=>cash(arr.reduce((a,b)=>a+b.amount,0)),review=v.bills.filter(b=>b.needsReview)
       if(!v.bills.length)return '你目前沒有帳單。餐費要先由外送發起人或屋主連結會員。'
-      return '我的帳單 · '+me.name+'\n待付款 '+total(open.filter(b=>!b.waiting))+' · 待核銷 '+total(open.filter(b=>b.waiting))+'\n\n'+[...open,...v.bills.filter(b=>b.paid)].slice(0,22).map(r=>r.date+' '+r.title+'\n'+r.kind+(r.count>1?'（'+r.count+' 人）':'')+' '+cash(r.amount)+' · '+(r.paid?'已結清':r.needsReview?'待人工核對':r.waiting?'待核銷':'未付款 #'+ref(r.ref))).join('\n\n')+(open.some(b=>!b.waiting)?'\n\n已付款請點下方帳單，或輸入「申請核銷 單號 轉帳 選填備註」。':'')
+      return '我的帳單 · '+me.name+'\n待付款 '+total(open.filter(b=>!b.waiting))+' · 待核銷 '+total(open.filter(b=>b.waiting&&!b.needsReview))+(review.length?' · 待人工核對 '+review.length+' 筆':'')+'\n\n'+[...open,...v.bills.filter(b=>b.paid)].slice(0,22).map(r=>r.date+' '+r.title+'\n'+r.kind+(r.count>1?'（'+r.count+' 人）':'')+' '+cash(r.amount)+' · '+(r.needsReview?(r.paid?'已結清（待人工核對）':'待人工核對'):r.paid?'已結清':r.waiting?'待核銷':'未付款 #'+ref(r.ref))).join('\n\n')+(open.some(b=>!b.waiting)?'\n\n已付款請點下方帳單，或輸入「申請核銷 單號 轉帳 選填備註」。':'')
     }
     if(cmd==='選擇人數'){
       const item=eventBy(s,n)
