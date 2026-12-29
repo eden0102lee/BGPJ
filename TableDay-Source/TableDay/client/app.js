@@ -233,16 +233,16 @@ function unlinkedDiners(o){
 const rememberDiners='<label class="check fullrow"><input type="checkbox" name="remember" checked>記住這次選擇的姓名配對，下次自動帶入</label>'
 function aliases(){
  const rows=db.dinerAliases.map(a=>`<div class="split totalrow"><div><b>${h(a.name)}</b><small>→ ${h(a.display)} · ${C.ref(a.member)}</small></div>${btn('forgetDiner:'+a.id,'移除','','outline small')}</div>`).join('')
- show('已記住的姓名配對','<p>這些配對只供你的帳號使用。移除後不影響已建立的帳單。</p>'+rows,'aliases')
+ show('已記住的姓名配對','<p>這些配對只供你的帳號使用。移除後不影響已建立的帳單。相同姓名的配對若有衝突，請核對會員編號或移除舊配對。</p>'+rows,'aliases')
 }
 function matchDiners(o){
  const rows=unlinkedDiners(o)
  const contacts=db.contacts.slice().sort((a,b)=>a.name.localeCompare(b.name,'zh-Hant'))
  const fields=rows.map(r=>{
    const matches=C.suggestedMembers(r.name,contacts)
-   const saved=C.dinerAlias(db.dinerAliases,r.name)
-   const choice=saved?.member||(matches.length===1?matches[0].id:'')
-   const prompt=saved?'暫不連結':matches.length>1?'同名多人，請核對編號':matches.length?'暫不連結':'未找到同名會員，可手動選擇'
+   const saved=C.dinerAlias(db.dinerAliases,r.name),conflict=C.dinerAliasAmbiguous(db.dinerAliases,r.name)
+   const choice=conflict?'':saved?.member||(matches.length===1?matches[0].id:'')
+   const prompt=conflict?'已記住的配對有衝突，請核對編號':saved?'暫不連結':matches.length>1?'同名多人，請核對編號':matches.length?'暫不連結':'未找到同名會員，可手動選擇'
    const options=contacts.map(m=>`<option value="${h(m.id)}" ${m.id===choice?'selected':''}>${h(m.name)} · ${C.ref(m.id)}</option>`).join('')
    return field(h(r.name)+' · '+cash(r.amount)+(saved?' · 已記住':''),`<select name="member" data-name="${h(r.name)}" data-amount="${r.amount}"><option value="">${prompt}</option>${options}</select>`)
  }).join('')
@@ -260,12 +260,12 @@ function linkForm(type,id,k){
  const r=o?C.shares(o)[+k]:null, p=type==='seatLink'?event(id).people.find(x=>x.id===k):null
  const name=r?.name||p?.name||''
  const selected=o?.links?.find(l=>l.name===name)?.member
- const candidates=db.contacts.filter(m=>m.name===name)
- const saved=o&&C.dinerAlias(db.dinerAliases,name)
- const value=selected||saved?.member||(candidates.length===1?candidates[0].id:'')
+ const candidates=o?C.suggestedMembers(name,db.contacts):db.contacts.filter(m=>m.name===name)
+ const saved=o&&C.dinerAlias(db.dinerAliases,name),conflict=o&&C.dinerAliasAmbiguous(db.dinerAliases,name)
+ const value=selected||(conflict?'':saved?.member||(candidates.length===1?candidates[0].id:''))
  const contacts=db.contacts.slice().sort((a,b)=>a.name.localeCompare(b.name,'zh-Hant'))
  show(type==='memberAdd'?'從會員名單加入':'連結會員',contacts.length?`<form id="linkForm" data-kind="${type}" data-id="${id}" data-k="${k||''}"><p>${o?'「'+h(name)+'」的 '+cash(r.amount)+' 餐費會顯示在所選會員的私人帳單。':p?'連結後，會員可查看及修改這筆報名。':'選擇會員代為報名。'}同名時請核對會員編號。</p>
- <span class="field linkfield">${field('會員',`<select name="member" ${selected?'':'required'}><option value="">${selected?'解除連結':'選擇會員'}</option>${contacts.map(m=>`<option value="${m.id}" ${m.id===value?'selected':''}>${h(m.name)} · ${C.ref(m.id)}</option>`).join('')}</select>`)}</span>${o?rememberDiners:''}<button class="btn primary wide">確認</button></form>`:empty('尚無會員，請先邀請朋友加入。','users'))
+ <span class="field linkfield">${field('會員',`<select name="member" ${selected?'':'required'}><option value="">${selected?'解除連結':conflict?'已記住的配對有衝突，請核對編號':'選擇會員'}</option>${contacts.map(m=>`<option value="${m.id}" ${m.id===value?'selected':''}>${h(m.name)} · ${C.ref(m.id)}</option>`).join('')}</select>`)}</span>${o?rememberDiners:''}<button class="btn primary wide">確認</button></form>`:empty('尚無會員，請先邀請朋友加入。','users'))
 }
 const sumOf=rows=>rows.reduce((n,r)=>n+r.amount,0)
 const billLine=r=>`${r.date} · ${r.kind}${r.count>1?' · 共 '+r.count+' 人':''}`
@@ -660,6 +660,7 @@ function openImport(){
  <label class="drop" id="drop">${ic('upload',30)}<strong>選取 PDF 或拖曳至這裡</strong><span>含文字的電子明細 · 5 MB 以內</span><input id="pdffile" type="file" class="sr" accept="application/pdf,.pdf"></label>
  ${mode==='demo'&&db.admin?btn('sample','使用範例收據試算','receipt','outline wide'):''}
  <details><summary>改用明細文字</summary><form id="paste"><textarea name="text" required rows="7" placeholder="貼上從日期、總計到餐點及所有費用的明細文字"></textarea><button class="btn primary wide">整理分帳</button></form></details>
+ ${btn('manual','改用手動新增外送單','plus','outline wide')}
  <p class="hint">${OFFLINE||HOSTED?'PDF 在瀏覽器內處理，不會上傳原檔。':'由此網站的伺服器讀取 PDF。'}只記錄店家、日期、點餐人、品項與金額，不儲存原檔、地址或付款卡號。</p>`,'import')
 }
 async function ingest(file,text=''){
