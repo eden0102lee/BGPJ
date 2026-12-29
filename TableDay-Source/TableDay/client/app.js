@@ -402,7 +402,7 @@ function requestCard(row,mine=false){
  ${mates.length>1?`<div class="split"><small>同批送出 ${mates.length} 筆 · 合計 ${cash(sumOf(mates))}</small>${db.caps.money&&!mine?btn('approveMany:'+row.batch,'核對整批','','link'):''}</div>`:''}
  ${overlap?'<p class="danger">時段與 #'+overlap.code+' 重疊，需重新選擇時間。</p>':''}
  ${pending?`<div class="reviewactions inline">${self?btn('withdraw:'+kind+':'+row.id,'撤回申請','','outline small'):proposal&&db.caps.requests?(db.admin?btn('reject:'+kind+':'+row.id,'退回','','outline small'):'')+btn('acceptRequest:'+row.id,'承接開團','check','primary small',overlap?'disabled':''):db.caps.money?btn('reject:'+kind+':'+row.id,'退回','','outline small')+btn('approve:'+kind+':'+row.id,'確認收款','check','primary small'):''}</div>`:
- `<div class="decision"><small>${h(row.reviewer)} · ${row.decided}</small>${row.reason?'<p>退回原因 · '+h(row.reason)+'</p>':''}
+ `<div class="decision"><small>${h(row.reviewer)} · ${row.decided}</small>${row.reason?'<p>'+(row.state==='rejected'?'退回原因':'處理說明')+' · '+h(row.reason)+'</p>':''}
  ${mine&&proposal&&row.state==='rejected'?btn('resubmit:'+row.id,'修改後重新送審','edit','link'):''}${proposal&&row.code&&event(row.code)&&!event(row.code).cancelled?btn('detail:'+row.code,'查看活動 #'+row.code,'calendar','link'):''}</div>`}
  </article>`
 }
@@ -995,5 +995,5 @@ function finishLogin(){
  if(db.me&&initialEvent&&event(initialEvent))detail(initialEvent)
 }
 window.addEventListener('storage',ev=>{if(raw&&!modal&&ev.key==='tableday3:'+mode){restore();render()}})
-setInterval(async()=>{if(!raw&&db&&!waiting&&!modal&&!showSearch&&document.visibilityState==='visible'){try{const next=await request({type:'load',stamp:db.stamp});if(!next.unchanged&&!waiting&&!modal&&JSON.stringify(next)!==JSON.stringify(db)){db=live=next;render()}}catch{}}},15000)
+setInterval(async()=>{if(!raw&&db&&!waiting&&!modal&&!showSearch&&document.visibilityState==='visible'){try{const current=db,next=await request({type:'load',stamp:current.stamp});if(db===current&&!next.unchanged&&!waiting&&!modal&&JSON.stringify(next)!==JSON.stringify(db)){db=live=next;render()}}catch{}}},15000)
 ;(HOSTED?hostedStart():start()).catch(problem)
