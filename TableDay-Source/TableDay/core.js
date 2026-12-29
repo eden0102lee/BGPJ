@@ -419,7 +419,8 @@ function tableDay(){
   function archivable(s,before){
     const waiting=waitingRefs(s),old=d=>d<before&&!s.reopened[d.slice(0,7)]
     return {
-      events:s.events.filter(e=>old(e.date)&&!e.people.some(p=>waiting.has(p.id)||!e.cancelled&&e.fee&&!p.paid&&!p.free)),
+      // An overnight event may start before the cutoff yet still hold the venue past it.
+      events:s.events.filter(e=>old(e.date)&&(e.cancelled||ends(e)<=before+' 00:00')&&!e.people.some(p=>waiting.has(p.id)||!e.cancelled&&e.fee&&!p.paid&&!p.free)),
       orders:s.orders.filter(o=>old(o.date)&&!s.claims.some(c=>c.order===o.id&&c.state==='pending')&&shares(o).every(r=>r.paid||!r.amount)),
       claims:s.claims.filter(c=>c.state!=='pending'&&old((c.decided||c.sent).slice(0,10))),
       proposals:s.proposals.filter(p=>p.state!=='pending'&&old((p.decided||p.sent).slice(0,10)))
