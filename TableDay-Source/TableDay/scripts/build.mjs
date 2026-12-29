@@ -31,7 +31,7 @@ const extra=read('client/art.js')+'\n'+read('client/app.js')
 const base=read('client/index.html').replace('/*STYLE*/',()=>read('client/style.css'))
 const esc=s=>s.replace(/<\/script/gi,'<\\/script')
 const version=JSON.parse(read('package.json')).version
-const offline=base.replace('/*APP*/',()=>esc('const OFFLINE=true,HOSTED=false,APP_VERSION='+JSON.stringify(version)+';\n'+pdf+'\n'+shared+'\n'+extra))
+const offline=base.replace('/*APP*/',()=>esc('const OFFLINE=true,HOSTED=false;\nconst APP_VERSION='+JSON.stringify(version)+';\n'+pdf+'\n'+shared+'\n'+extra))
 write('dist/tableday.html',offline.replace('</body>','<!--\n'+read('vendor/LICENSE').replaceAll('--','—')+'\n--></body>'))
 write('TableDay.html',read('dist/tableday.html'))
 const shell=base.replace('/*APP*/',()=>esc('const OFFLINE=false,HOSTED=false;\n'+shared+'\n'+extra)).replace('<!--SCRIPT-->','')
