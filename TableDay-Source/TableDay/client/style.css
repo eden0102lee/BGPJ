@@ -284,6 +284,12 @@ nav{gap:clamp(10px,1.25vw,21px)}
 .tab{font-size:.96rem;gap:6px}
 .tab sup{background:#ffe6a6;min-width:21px;font-size:.82rem;color:#754310;border-radius:18px;padding:2px 5px;line-height:1.25}
 .account span{max-width:96px;text-overflow:ellipsis;overflow:hidden}
+.offline-notice{background:#fff5de;border-bottom:1px solid #ebd7a7;color:#62481a}
+.offline-notice>.wrap{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding-block:9px}
+.offline-notice b{font-size:.95rem;color:#704b06}
+.offline-notice small{display:inline-block;margin-left:9px;color:#765f29;font-size:.83rem}
+.offline-notice p{font-size:.83rem;color:#765f29}
+.offline-link{text-decoration:none}
 .trialbar{background:#eaf3ec;border-bottom:1px solid #dce9de}
 .trialbar>.wrap{min-height:49px;gap:8px}
 .trialbar b{font-size:.86rem;color:#1e6c51}
