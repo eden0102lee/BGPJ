@@ -192,6 +192,7 @@ select.pay.free{background-color:#f3f4f2;color:#5b6660}
 .panel .wide+.wide,.modal .wide+.wide{margin-top:10px}
 
 .locked{overflow:hidden}
+html{scrollbar-gutter:stable}
 .shade{position:fixed;inset:0;z-index:60;background:#102e245e;display:grid;place-items:center;padding:20px;backdrop-filter:blur(3px)}
 .modal{width:min(100%,540px);background:#fff;box-shadow:0 26px 100px #0f302839;border-radius:23px;max-height:92vh;max-height:92dvh;overflow:hidden;display:flex;flex-direction:column;min-width:0}
 .modalhead{padding:18px 24px 16px;border-bottom:1px solid var(--line)}
@@ -443,7 +444,7 @@ nav{gap:clamp(10px,1.25vw,21px)}
 .treepanel{background:linear-gradient(#cfeadf,#e9f6ef 80%)}
 .tree{position:relative;max-width:560px;margin:0 auto}
 .fir{display:block;width:100%;height:auto}
-.ornament,.gift{position:absolute;width:11.5%;min-width:42px;transform:translateX(-50%);filter:drop-shadow(0 3px 3px #0d33264d)}
+.ornament,.gift{position:absolute;width:11.5%;min-width:42px;translate:-50% 0;filter:drop-shadow(0 3px 3px #0d33264d)}
 .ornament svg,.gift svg{display:block;width:100%;height:auto}
 .ornament:hover,.gift:hover{z-index:2}
 .ornament:hover svg,.gift:hover svg{transform:scale(1.1)}

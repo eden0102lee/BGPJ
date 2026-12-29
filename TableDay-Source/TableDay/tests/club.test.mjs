@@ -854,6 +854,12 @@ test('ornaments with more votes always hang higher and never overlap',()=>{
  const [one]=hang([{votes:0}]),[star]=hang([{votes:5}])
  assert.ok(star.y<one.y)
 })
+test('pressing an ornament keeps its position',()=>{
+ // The shared button:active transform replaces any transform used for placement.
+ const css=fs.readFileSync('client/style.css','utf8'),rule=css.match(/\.ornament,\.gift\{[^}]*\}/)[0]
+ assert.match(css,/button:active[^{]*\{transform:/)
+ assert.match(rule,/translate:-50% 0/);assert.doesNotMatch(rule,/transform:/)
+})
 test('HTTP wishes use the signed-in member and hide other names',async()=>{
  const env={DB:mockDB(),ADMIN_KEY:c.uid()},host=c.uid(),a=c.uid(),b=c.uid()
  const {invite}=(await call(env,{type:'load'},host,'',true)).data
