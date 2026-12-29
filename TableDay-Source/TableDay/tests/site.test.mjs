@@ -239,6 +239,125 @@ site('linking LINE keeps the member, shares private chat, and can be undone',asy
   assert.equal((await amy.auth('unlinkLine')).status,200)
   view=(await amy.club({type:'load'})).data;assert.deepEqual([view.me.id,view.me.kind,view.bills.length],[before,'web',1])
 })
+// LINE pushes must only be initiated by an explicitly enabled owner action. All HTTP calls are mocked.
+async function owingLine(extra={}){
+  const f=await open({...lineEnv,LINE_PUSH_ENABLED:'true',...extra}),{env,owner,join}=f
+  fakeLine(env)
+  const amy=await join('小晴','amy'),other=await join('阿凱','kai',3)
+  const id=(await amy.club({type:'load'})).data.me.id,otherId=(await other.club({type:'load'})).data.me.id
+  assert.match(said(await viaLine(amy,{bind:true})),/已連結 LINE/)
+  for(let n=1;n<=3;n++){
+    const code=(await owner.club({type:'save',event:{...event,date:future(n),title:['待付活動','待審活動','已付活動'][n-1]}})).data.result
+    assert.equal((await amy.club({type:'join',code,extra:n===2?1:0})).status,200)
+    if(n===1)assert.equal((await other.club({type:'join',code})).status,200)
+  }
+  const orderId=(await owner.club({type:'manual',order:{shop:'便當店',date:C.day(),clock:'12:00',items:[
+    {name:'小晴餐點',label:'便當',qty:1,amount:14500},{name:'其他人',label:'湯',qty:1,amount:5000}],fees:[]}})).data.result
+  assert.equal((await owner.club({type:'linkFood',orderId,name:'小晴餐點',member:id})).status,200)
+  const bills=(await amy.club({type:'load'})).data.bills,waiting=bills.find(b=>b.title==='待審活動'),paid=bills.find(b=>b.title==='已付活動')
+  assert.equal((await amy.club({type:'claim',ref:waiting.ref,amount:waiting.amount,method:'轉帳'})).status,200)
+  assert.equal((await owner.club({type:'pay',code:paid.code,person:paid.ref,state:'paid'})).status,200)
+  const calls=[]
+  const mock=fn=>{env.lineFetch=async(url,options)=>{
+    assert.equal(url,'https://api.line.me/v2/bot/message/push')
+    const req=JSON.parse(options.body),key=options.headers['X-Line-Retry-Key']
+    assert.equal(options.headers.Authorization,'Bearer chat-token')
+    assert.match(key,/^[a-f0-9-]{36}$/)
+    calls.push({req,key})
+    return fn?.(req,key)||Response.json({})
+  }}
+  mock()
+  return {...f,amy,other,id,otherId,calls,mock,send:member=>owner.admin({type:'lineReminder',id:member||id})}
+}
+site('owner-only LINE push merges eligible dues, never includes other or paid or pending bills, and provides a private login entry',async()=>{
+  const {owner,visitor,amy,other,id,otherId,calls,send}=await owingLine()
+  assert.equal((await amy.admin({type:'lineReminder',id})).status,403)
+  assert.equal((await visitor().admin({type:'lineReminder',id})).status,401)
+  assert.equal((await owner.send('/api/admin',{body:{type:'lineReminder',id},headers:{origin:'https://evil.example'}})).status,403)
+  assert.equal((await send(otherId)).data.status,'skipped')
+  assert.equal(calls.length,0)
+  assert.equal((await send()).data.status,'accepted')
+  assert.equal(calls.length,1)
+  const {req}=calls[0],msg=req.messages[0]
+  assert.equal(req.to,sub);assert.equal(req.messages.length,1)
+  assert.match(msg.text,/待付活動.*\$100/);assert.match(msg.text,/外送費.*便當店.*\$145/)
+  assert.match(msg.text,/合計應付 \$245/)
+  assert.doesNotMatch(msg.text,/待審活動|已付活動|其他人|阿凱/)
+  assert.equal(msg.quickReply.items[0].action.uri,origin+'/#page=5')
+  assert.equal((await amy.club({type:'load'})).data.reminder.total,24500)
+  assert.equal((await other.club({type:'load'})).data.reminder,null)
+  assert.equal((await owner.admin({type:'audit',q:'LINE 未繳提醒'})).data.rows.length,1)
+  assert.equal((await send()).data.status,'skipped');assert.equal(calls.length,1)
+})
+site('LINE push is opt-in and excludes suspended, absent and fully settled members',async()=>{
+  const {env,owner,amy,id,calls,send}=await owingLine({LINE_PUSH_ENABLED:'false'})
+  assert.equal((await owner.admin({type:'load'})).data.system.linePush,false)
+  assert.equal((await send()).status,503);assert.equal(calls.length,0)
+  env.LINE_PUSH_ENABLED='true'
+  assert.equal((await owner.admin({type:'load'})).data.system.linePush,true)
+  assert.equal((await send('missing')).data.status,'skipped')
+  assert.equal((await owner.admin({type:'suspend',id,on:true})).status,200)
+  assert.equal((await send()).data.reason,'會員已停用')
+  await owner.admin({type:'suspend',id,on:false})
+  assert.equal((await amy.auth('login',{username:'amy',proof:proof(2)})).status,200)
+  // The original web reminder remains available even if LINE is inactive.
+  assert.equal((await owner.club({type:'remind',members:[id]})).status,200)
+  const open=(await amy.club({type:'load'})).data.bills.filter(b=>!b.paid&&!b.waiting)
+  assert.equal((await amy.club({type:'claimMany',items:open.map(b=>({ref:b.ref,amount:b.amount})),method:'轉帳'})).status,200)
+  assert.equal((await send()).data.reason,'沒有待付款項');assert.equal(calls.length,0)
+})
+site('concurrent sends reserve once; timeout retry keeps the original LINE retry key and accepts only a proven 409',async()=>{
+  const {env,send,calls,mock}=await owingLine()
+  let release
+  mock(()=>new Promise(resolve=>{release=resolve}))
+  const first=send()
+  while(!release)await new Promise(resolve=>setTimeout(resolve,1))
+  assert.equal((await send()).data.status,'skipped');assert.equal(calls.length,1)
+  release(new Response(null,{status:500}))
+  assert.equal((await first).data.status,'retry')
+  assert.equal((await send()).data.status,'skipped')
+  await env.DB.prepare('UPDATE line_reminder_deliveries SET attempted=attempted-61000').run()
+  mock(()=>new Response(null,{status:409}))
+  assert.equal((await send()).data.status,'retry')
+  assert.deepEqual(calls[0],calls[1])
+  await env.DB.prepare('UPDATE line_reminder_deliveries SET attempted=attempted-61000').run()
+  mock(()=>new Response(null,{status:409,headers:{'x-line-accepted-request-id':'previous'}}))
+  assert.equal((await send()).data.status,'accepted')
+  assert.equal(calls.length,3)
+  assert.deepEqual(calls[0],calls[2])
+  assert.equal((await send()).data.status,'skipped')
+})
+site('changed bills are not retried with an old key; a known permanent rejection does not retry',async()=>{
+  const {env,amy,send,calls,mock}=await owingLine()
+  mock(()=>{throw Error('simulated network timeout')})
+  assert.equal((await send()).data.status,'retry')
+  await env.DB.prepare('UPDATE line_reminder_deliveries SET attempted=attempted-61000').run()
+  const b=(await amy.club({type:'load'})).data.bills.find(b=>b.title==='待付活動')
+  await amy.club({type:'claim',ref:b.ref,amount:b.amount,method:'轉帳'})
+  assert.match((await send()).data.reason,/帳款已變動/);assert.equal(calls.length,1)
+  // A new reminder window uses a new key; no automatic retry of a 401.
+  await env.DB.prepare('UPDATE line_reminder_deliveries SET started=started-86401000,attempted=attempted-86401000').run()
+  mock(()=>new Response(null,{status:401}))
+  assert.equal((await send()).data.status,'rejected');assert.notEqual(calls[0].key,calls[1].key)
+  await env.DB.prepare('UPDATE line_reminder_deliveries SET attempted=attempted-61000').run()
+  assert.equal((await send()).data.status,'skipped');assert.equal(calls.length,2)
+})
+site('an older deployed schema migrates additively and ledger restore cannot reset the push limit',async()=>{
+  const {env,owner,send,calls}=await owingLine()
+  await env.DB.prepare('DROP TABLE line_reminder_deliveries').run()
+  assert.equal((await send()).data.status,'accepted')
+  const backup=(await owner.admin({type:'backup'})).data
+  assert.equal(JSON.stringify(backup).includes(calls[0].key),false)
+  assert.equal((await owner.admin({type:'restore',backup})).status,200)
+  assert.equal((await send()).data.reason,'24 小時內已提醒')
+  assert.equal(calls.length,1)
+})
+site('LINE login from the reminder link preserves the bills page after authentication',async()=>{
+  const {env,visitor,invite}=await open(lineEnv);fakeLine(env)
+  assert.equal((await viaLine(visitor(),{invite,page:5})).location,'/#page=5')
+  assert.equal((await viaLine(visitor(),{page:5})).location,'/#page=5')
+  assert.equal((await viaLine(visitor(),{page:9})).location,'/')
+})
 site('an already registered LINE is never merged into another member',async()=>{
   const {env,visitor,invite,join}=await open(lineEnv);fakeLine(env)
   await viaLine(visitor(),{invite});const amy=await join('小晴','amy')

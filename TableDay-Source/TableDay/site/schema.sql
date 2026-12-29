@@ -53,3 +53,7 @@ CREATE TABLE IF NOT EXISTS tokens(hash TEXT PRIMARY KEY,member_id TEXT NOT NULL,
 CREATE TABLE IF NOT EXISTS throttle(key TEXT PRIMARY KEY,count INTEGER NOT NULL,until INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY AUTOINCREMENT,at INTEGER NOT NULL,actor_id TEXT NOT NULL,actor_name TEXT NOT NULL,action TEXT NOT NULL,target TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS audit_at ON audit(at);
+
+-- LINE push deduplication is operational, separate from ledger backups/restores. Only digests, UUIDs and timestamps are stored.
+CREATE TABLE IF NOT EXISTS line_reminder_deliveries(recipient TEXT PRIMARY KEY,retry_key TEXT NOT NULL,fingerprint TEXT NOT NULL,
+  started INTEGER NOT NULL,attempted INTEGER NOT NULL,status TEXT NOT NULL CHECK(status IN ('sending','retry','accepted','rejected')),lease TEXT NOT NULL);
