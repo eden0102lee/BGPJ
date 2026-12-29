@@ -452,10 +452,12 @@ function myPage(){
 function requestCard(row,mine=false){
  const proposal=!!row.event,e=row.event,kind=proposal?'proposal':'claim'
  const pending=row.state==='pending',self=db.me?.id===row.author
- const label=row.state==='approved'&&!proposal?'已核銷':pending&&!proposal?'待核銷':proposal&&pending?'待承接':proposal&&row.state==='approved'?'已開團':C.stateName[row.state]
+ const cancelled=proposal&&row.state==='approved'&&row.code&&event(row.code)?.cancelled
+ const label=cancelled?'活動已取消':row.state==='approved'&&!proposal?'已核銷':pending&&!proposal?'待核銷':proposal&&pending?'待承接':proposal&&row.state==='approved'?'已開團':C.stateName[row.state]
  const mates=pending&&row.batch?db.claims.filter(c=>c.state==='pending'&&c.batch===row.batch):[]
  const overlap=pending&&proposal?C.conflict({events:db.events},e):null
- return `<article class="panel requestcard"><div class="split"><div class="inline">${ic(proposal?'calendar':'wallet')}<h3>${h(e?.title||row.title)}</h3></div><span class="tag ${pending?'full':row.state==='approved'?'open':''}">${label}</span></div>
+ return `<article class="panel requestcard"><div class="split"><div class="inline">${ic(proposal?'calendar':'wallet')}<h3>${h(e?.title||row.title)}</h3></div><span class="tag ${pending?'full':row.state==='approved'&&!cancelled?'open':''}">${label}</span></div>
+ ${cancelled?'<p class="note">原開團申請已承接，但活動後來已取消。</p>':''}
  <div class="byline">${avatar(row.name,0)}<b>${h(row.name)}</b> <small>${row.sent} 送出</small></div>
  ${proposal?`<p>${C.venue} · ${e.date} · ${C.span(e,' – ')}</p><p>上限 ${e.cap} 人 · ${cash(e.fee)} / 人</p>${e.note?'<p class="note">'+h(e.note)+'</p>':''}`:`<p>${row.date} · ${row.kind}${row.count>1?" · "+row.count+" 人":""} · ${h(row.method)} · <b>${cash(row.amount)}</b></p>${row.memo?'<p class="note">'+h(row.memo)+'</p>':''}`}
  ${mates.length>1?`<div class="split"><small>同批尚待核銷 ${mates.length} 筆 · 合計 ${cash(sumOf(mates))}</small>${db.caps.money&&!mine?btn('approveMany:'+row.batch,'核對同批','','link'):''}</div>`:''}
@@ -561,7 +563,8 @@ function detail(code){
  const waitInfo=pendingWait?`<div class="note">已加入候補 · 第 ${e.waitPosition} 順位 · 共 ${C.party(pendingWait)} 人 ${btn('leaveWaitlist:'+code,'取消候補','','link danger')}</div>`:''
  const waitManager=manage?`<div class="split divider"><h3>候補名單</h3><b>${e.waitCount||0} 組</b></div>${(e.waitlist||[]).map((p,i,list)=>{
    const reason=status(e)==='已結束'?'活動已結束':e.closed?'報名已截止':C.seats(e)+C.party(p)>e.cap?'名額不足，須整組核准':''
-   return `<div class="payrow"><div class="pname"><b>${i+1}. ${h(p.name)}</b><small>共 ${C.party(p)} 人${reason?' · '+reason:''}</small></div>${btn('waitUp:'+code+':'+p.id,'↑','','outline small',i===0?'disabled':'')}${btn('waitDown:'+code+':'+p.id,'↓','','outline small',i===list.length-1?'disabled':'')}${btn('waitApprove:'+code+':'+p.id,'核准','','primary small',reason?'disabled':'')}${ib('waitRemove:'+code+':'+p.id,'close','移除候補')}</div>`
+   const schedule=[p.arrival&&'到 '+p.arrival,p.departure&&'離 '+p.departure,p.memo].filter(Boolean).map(h).join(' · ')
+   return `<div class="payrow"><div class="pname"><b>${i+1}. ${h(p.name)}</b><small>共 ${C.party(p)} 人${reason?' · '+reason:''}</small>${schedule?'<small>'+schedule+'</small>':''}</div>${btn('waitUp:'+code+':'+p.id,'↑','','outline small',i===0?'disabled':'')}${btn('waitDown:'+code+':'+p.id,'↓','','outline small',i===list.length-1?'disabled':'')}${btn('waitApprove:'+code+':'+p.id,'核准','','primary small',reason?'disabled':'')}${ib('waitRemove:'+code+':'+p.id,'close','移除候補')}</div>`
  }).join('')||'<p class="hint">目前無候補。</p>'}`:''
  show('活動詳情 <span class="quiet">#'+e.code+'</span>',`<div class="dlhead">${art(e.art)}<div><h2>${h(e.title)}</h2><p>${dateText(e.date)} ${C.span(e,' – ')}</p><p>${C.venue} · ${cash(e.fee)} / 人</p>${badge(e)}</div></div>
  ${e.note?`<p class="note">${h(e.note)}</p>`:''}

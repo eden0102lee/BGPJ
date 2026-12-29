@@ -234,6 +234,12 @@ function tableDay(){
   }
   function validEvent(s,data,old=null){
     if(!data||!validDate(data.date)||!timeOK(data.start)||!timeOK(data.end)||data.start===data.end&&data.end!=='00:00')fail('起訖時間需為 10 分鐘間隔，且開始與結束不能相同。')
+    // A submitted or settled claim is a historical snapshot of the activity date.
+    // Rescheduling that date would move bills and monthly reports away from it.
+    if(old&&old.date!==data.date){
+      const refs=new Set(old.people.map(p=>p.id))
+      if(old.people.some(p=>p.paid)||s.claims.some(c=>['pending','approved'].includes(c.state)&&(c.code===old.code||refs.has(c.ref))))fail('已有收款或核銷紀錄，不能變更活動日期，避免帳單與月報不一致。')
+    }
     if(old?.date!==data.date)openMonth(s,data.date)
     const e={title:clean(data.title,40),place:venue,date:data.date,start:data.start,end:data.end,art:num(data.art,0,3),cap:num(data.cap,1,100),fee:num(data.fee,0,10000000),note:clean(data.note||'',220,true),closed:!!old&&!!data.closed}
     if(old)e.code=old.code
@@ -617,7 +623,7 @@ function tableDay(){
       const old=a.event?.code?eventBy(s,a.event.code):null
       if(old&&!canManage(me,old))fail('只能管理自己發起的活動。')
       const e=validEvent(s,{...a.event,fee:admin?a.event.fee:old?.fee??defaultFee},old)
-      if(!old&&ends(e)<=now()&&!admin)fail('請選擇尚未結束的活動時段。')
+      if(!admin&&ends(e)<=now()&&(!old||ends(old)>now()))fail('請選擇尚未結束的活動時段。')
       if(old){Object.assign(old,e);return old.code}
       return publish(s,{...e,closed:!!a.event.closed},me.id)
     }
