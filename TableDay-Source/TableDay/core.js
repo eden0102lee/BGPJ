@@ -880,7 +880,10 @@ function tableDay(){
         // Permit ordinary prose (or an explicit 備註 prefix), never silently infer a count.
         const countLike=/^(?:[+\-−]?\s*\d+(?:[.,]\d+)?(?:e[+\-]?\d+)?(?: *(?:個人|人|位|名))?|[零〇一二兩两三四五六七八九十百千萬万]+ *(?:個人|人|位|名))(?: |$|(?=[,+−-]))/i
         const partyHint='請明確指定總參加人數（只選一種格式），例如「參加 '+n+' 3人」（含本人），或「參加 '+n+' +2」（額外同行）。若要寫備註，請加上「備註」。'
-        if(totalParty&&Number(totalParty[1])<1||!totalParty&&!companions&&countLike.test(tail)||note!==tail&&!extra&&(countLike.test(note)||/^[+−-]\s*\d/.test(note)))fail(partyHint)
+        // Common list separators can disguise two competing count expressions as a memo.
+        // Only match another count-shaped token, not ordinary text such as "/ 4號桌".
+        const dividedCounts=/^(?:\d+ *(?:個人|人|位|名)|\+ *\d+|[零〇一二兩两三四五六七八九十百千萬万]+ *(?:個人|人|位|名)) *[、,\/;|&] *(?:[+] *\d+|\d+(?: *(?:個人|人|位|名))?|[零〇一二兩两三四五六七八九十百千萬万]+ *(?:個人|人|位|名))(?= |$|[、,\/;|&+−-])/u
+        if(dividedCounts.test(tail)||totalParty&&Number(totalParty[1])<1||!totalParty&&!companions&&countLike.test(tail)||note!==tail&&!extra&&(countLike.test(note)||/^[+−-]\s*\d/.test(note)))fail(partyHint)
         // A time-shaped argument must match the documented two-time grammar; otherwise
         // reject it before signup rather than recording the intended time as a memo.
         if(!extra&&/^(?:\d{1,2}:\d|-(?: |$))/.test(note))fail('請輸入兩個到離時間，例如「參加 '+n+' 3人 19:00 21:00」。若要寫備註，請加上「備註」。')
