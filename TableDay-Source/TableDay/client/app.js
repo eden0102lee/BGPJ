@@ -114,7 +114,7 @@ const displayEventStatus=e=>e.closed&&status(e)!=='已結束'&&status(e)!=='已�
 function badge(e){const t=displayEventStatus(e);return `<span class="tag ${t==='報名中'?'open':t==='已額滿'?'full':''}">${t}</span>`}
 function card(e){
   const mine=e.people.find(x=>x.mine)
-  return `<article class="event" data-act="detail:${e.code}"><div class="cover">${art(e.art)}</div><div class="event-body"><div class="event-title"><h3>${h(e.title)}</h3>${badge(e)}</div><div class="meta">${ic('calendar',17)}<span>${e.date===day()?'今天，':e.date===plus(day(),1)?'明天，':e.date<day()&&status(e)!=='已結束'?'進行中，':''}${dateText(e.date)}<span class="gap"></span>${C.span(e,' – ')}</span></div><div class="meta">${ic('pin',17)}${h(e.place)}<span class="pipe"></span>${ic('coin',17)}${e.fee?cash(e.fee)+' / 人':'免費'}</div><div class="people"><div class="stack">${e.people.slice(0,4).map((p,i)=>avatar(p.name,i+(+e.code%3))).join('')}${C.seats(e)>Math.min(4,e.people.length)?`<span>+${C.seats(e)-Math.min(4,e.people.length)}</span>`:''}</div><span><b>${C.seats(e)}</b> / ${e.cap} 人</span></div></div>${btn((!db.admin&&!mine&&status(e)==='報名中'?'participate:':'detail:')+e.code,e.manage?'管理活動':mine?'我的報名':e.waitPosition?'候補中':status(e)==='報名中'?'參加':'活動詳情','','outline manage')}</article>`
+  return `<article class="event"${e.cancelled?'':' data-act="detail:'+e.code+'"'}><div class="cover">${art(e.art)}</div><div class="event-body"><div class="event-title"><h3>${h(e.title)}</h3>${badge(e)}</div><div class="meta">${ic('calendar',17)}<span>${e.date===day()?'今天，':e.date===plus(day(),1)?'明天，':e.date<day()&&!e.cancelled&&status(e)!=='已結束'?'進行中，':''}${dateText(e.date)}<span class="gap"></span>${C.span(e,' – ')}</span></div><div class="meta">${ic('pin',17)}${h(e.place)}<span class="pipe"></span>${ic('coin',17)}${e.fee?cash(e.fee)+' / 人':'免費'}</div><div class="people"><div class="stack">${e.people.slice(0,4).map((p,i)=>avatar(p.name,i+(+e.code%3))).join('')}${C.seats(e)>Math.min(4,e.people.length)?`<span>+${C.seats(e)-Math.min(4,e.people.length)}</span>`:''}</div><span>${e.cancelled?'原報名 ':''}<b>${C.seats(e)}</b> / ${e.cap} 人</span></div></div>${e.cancelled?'<span class="manage tag">取消紀錄</span>':btn((!db.admin&&!mine&&status(e)==='報名中'?'participate:':'detail:')+e.code,e.manage?'管理活動':mine?'我的報名':e.waitPosition?'候補中':status(e)==='報名中'?'參加':'活動詳情','','outline manage')}</article>`
 }
 function calendar(){
   const d=month+'-01',first=new Date(d).getUTCDay(),t=new Date(d),num=new Date(Date.UTC(t.getUTCFullYear(),t.getUTCMonth()+1,0)).getUTCDate()
@@ -125,7 +125,14 @@ function calendar(){
   return `<section class="panel calendar"><div class="split"><h3>${t.getUTCFullYear()} 年 ${t.getUTCMonth()+1} 月</h3><div class="inline tiny">${ib('month:-1','left','上個月')}${btn('today','今天','','todaybtn')}${ib('month:1','right','下個月')}</div></div><div class="grid7 week">${[...'日一二三四五六'].map(d=>'<span>'+d+'</span>').join('')}</div><div class="grid7">${cells}</div><div class="legend"><span><em></em>有活動</span><span><em class="gold"></em>已額滿</span></div></section>`
 }
 function homeList(){
-  const es=sorted(db.events).filter(e=>!e.cancelled&&(filter==='已結束'?status(e)==='已結束':filter==='全部'?e.date>=day()||status(e)!=='已結束':filter==='我的活動'?e.people.some(p=>p.mine)||e.waitPosition>0:displayEventStatus(e)===filter)).filter(e=>(e.title+' '+e.place+' '+e.code+' '+e.date).toLowerCase().includes(q.toLowerCase()))
+  let es=sorted(db.events).filter(e=>filter==='我的活動'?(e.people.some(p=>p.mine)||e.waitPosition>0):!e.cancelled&&(filter==='已結束'?status(e)==='已結束':filter==='全部'?e.date>=day()||status(e)!=='已結束':displayEventStatus(e)===filter)).filter(e=>(e.title+' '+e.place+' '+e.code+' '+e.date).toLowerCase().includes(q.toLowerCase()))
+  if(filter==='我的活動'){
+    // Use the same Taipei-time, overnight-aware status as the rest of the site.
+    // Future/ongoing reservations and waitlists come first, then the latest available own history.
+    const upcoming=[],history=[]
+    for(const e of es)(['已結束','已取消'].includes(status(e))?history:upcoming).push(e)
+    es=[...upcoming,...history.reverse()]
+  }
   return es.length?es.slice(0,more?9999:6).map(card).join('')+(es.length>6&&!more?btn('more','查看更多活動','','soft wide'):''):empty('目前沒有符合的活動','calendar',db.caps.publish?btn('new','新增活動','plus','primary'):'')
 }
 function home(){
@@ -536,7 +543,7 @@ function render(){
  root.innerHTML=header()+`<main class="wrap">${[home,schedule,payments,delivery,reviewPage,myPage,wishPage][page]()}</main><footer>揪一桌<span>·</span>${OFFLINE?'本機試用資料，不會同步':mode==='demo'?'示範模式，資料保存在此瀏覽器':HOSTED?C.venue:'連線模式'}<span>·</span>台北時間</footer>`
 }
 function goto(p,d=day()){
- page=p;focus=d;month=d.slice(0,7);filter='全部';showSearch=false;more=false;q='';close();render();scrollTo(0,0)
+ page=p;focus=d;month=d.slice(0,7);filter='全部';showSearch=false;more=false;q='';close();render();scrollTo(0,0);if(HOSTED)rememberHostedPage(page)
 }
 // Closing times run to 24:00, which is stored as 00:00 of the next day.
 function timeField(key,label,value='',optional=false,closing=false){
@@ -767,7 +774,7 @@ async function ingest(file,text=''){
     }
    }
    // The full text also holds the address and card, so the production site sends only the parsed order.
-   const id=await update(HOSTED?{type:'manual',order:C.R.parse(text),fromPDF:!!file}:{type:'receipt',text})
+   const id=await update(HOSTED?{type:'manual',order:C.R.parse(text),fromPDF:true}:{type:'receipt',text})
    finish(id)
  }catch(e){
    const why=/[\u3400-\u9fff]/.test(e.message)?e.message:'無法讀取這份 PDF。請確認檔案可開啟、含有文字且未加密。'
@@ -961,7 +968,16 @@ async function submit(form,submitter){
  case 'rename':await update({type:'rename',orderId:form.dataset.order,i:+form.dataset.index,name:v.name});close();break
  case 'manual':{
   const items=data.getAll('diner').map((name,i)=>({name,label:data.getAll('label')[i],qty:1,amount:Math.round(100*data.getAll('amount')[i])}))
-  const id=await update({type:'manual',order:{shop:v.shop,date:v.date,clock:v.clock,items,fees:[{label:'共同費用',amount:Math.round(100*v.fees)},{label:'折抵',amount:-Math.round(100*v.discount)}].filter(f=>f.amount)}});goto(3,v.date);matchDiners(order(id));break
+  const payload={type:'manual',order:{shop:v.shop,date:v.date,clock:v.clock,items,fees:[{label:'共同費用',amount:Math.round(100*v.fees)},{label:'折抵',amount:-Math.round(100*v.discount)}].filter(f=>f.amount)}}
+  let id
+  try{id=await update(payload)}
+  catch(e){
+    if(e.message!==C.manualOrderConflict)throw e
+    const amount=items.reduce((n,x)=>n+x.amount,0)+payload.order.fees.reduce((n,x)=>n+x.amount,0)
+    if(!confirm(e.message+'\n'+v.date+' '+v.clock+' · '+v.shop+' · '+cash(amount)+'\n點餐人：'+[...new Set(items.map(x=>x.name))].join('、')+'\n確認是不同的訂單才繼續；取消則不會新增。'))return
+    id=await update({...payload,separateManual:true})
+  }
+  goto(3,v.date);matchDiners(order(id));break
  }
  case 'login':adminKey=v.key;sessionStorage.setItem('tableday-admin',v.key);await start();break
  }

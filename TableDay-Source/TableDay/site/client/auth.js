@@ -1,5 +1,33 @@
 // Sign-in, registration and account settings for the production site. Runs before client/app.js.
 let siteStatus={},resetToken='',authNotice='',siteNotice=''
+// Retain only the numeric navigation page in this tab, never account data.
+const hostedPageKey='tableday-member-page'
+function rememberHostedPage(value){
+  if(!HOSTED||!db||!navPages().includes(value))return
+  try{sessionStorage.setItem(hostedPageKey,String(value))}catch{}
+}
+function retainedHostedPage(){
+  try{const value=sessionStorage.getItem(hostedPageKey);return /^[0-6]$/.test(value||'')?Number(value):0}catch{return 0}
+}
+function clearHostedPage(){
+  try{sessionStorage.removeItem(hostedPageKey)}catch{}
+}
+// A same-origin tab receives only a transient logout notice after the server
+// confirms logout. Reload to re-check the real session and discard stale UI.
+let logoutChannel
+function setupLogoutChannel(){
+  if(logoutChannel||typeof BroadcastChannel!=='function')return
+  try{
+    logoutChannel=new BroadcastChannel('tableday-session-events')
+    logoutChannel.onmessage=event=>{
+      if(event.data!=='logout')return
+      clearHostedPage()
+      if(db)location.reload()
+    }
+  }catch{}
+}
+function notifyLogout(){try{logoutChannel?.postMessage('logout')}catch{}}
+
 // A short-lived, tab-scoped invitation context survives an ordinary refresh. Never
 // retain passwords, reset links or write invitation values to localStorage/URLs.
 const inviteContextKey='tableday-invitation-context',inviteContextTTL=10*60*1000
@@ -52,21 +80,25 @@ function authPage(title,body){
   authNotice=''
 }
 function loginPage(retry=false){
+  clearHostedPage()
   authPage('登入',`<form id="siteLogin" class="stack-form">${field('帳號',input('username','','text','required autofocus maxlength="24" autocomplete="username" autocapitalize="none" spellcheck="false"'))}
   ${field('密碼',input('password','','password','required maxlength="128" autocomplete="current-password"'))}<button class="btn primary wide">登入</button></form>${lineButton('使用 LINE 登入')}
   <p class="hint">新朋友請開啟屋主原本給你的邀請連結註冊。</p><details><summary>忘記密碼，或尚未啟用帳號？</summary><p class="hint">忘記密碼或尚未啟用帳號時，請屋主產生登入連結，原有報名與帳單都會保留。</p>${btn('ownerSetup','屋主忘記密碼','','link')}</details>${retry?btn('retryAuth','重新讀取登入方式','refresh','outline wide'):''}`)
 }
 function registerPage(){
+  clearHostedPage()
   authPage('加入信義桌遊小屋',`<form id="siteRegister" class="stack-form">${field('顯示名稱',input('name','','text','required autofocus maxlength="40" autocomplete="nickname" placeholder="朋友認得出你的名字"'))}${accountField()}${passwordFields()}
   <button class="btn primary wide">建立帳號並加入</button></form>${lineButton('使用 LINE 加入')}<p class="hint center">名稱會顯示給活動主辦人與屋主。若重新整理後無法繼續，請重新開啟原始邀請連結。</p>${btn('toLogin','已有帳號，直接登入','','link wide')}`)
 }
 function ownerPage(){
+  clearHostedPage()
   authPage(siteStatus.owner?'重設屋主密碼':'設定屋主帳號',siteStatus.setup?`<p>${siteStatus.owner?'輸入管理金鑰後即可設定新的帳號密碼，其他裝置會登出。':'這是網站第一次啟用。請輸入部署時設定的 ADMIN_KEY，並建立屋主帳號。'}</p>
   <form id="siteOwner" class="stack-form">${field('管理金鑰',input('key','','password','required autofocus autocomplete="off"'))}${accountField()}${passwordFields()}<button class="btn primary wide">${siteStatus.owner?'重設並登入':'建立屋主帳號'}</button></form>`:
   '<p>伺服器尚未設定管理金鑰。請在主機加入至少 24 碼的機密變數 <code>ADMIN_KEY</code>，再重新整理這個頁面。</p>')
   if(siteStatus.owner)$('.gatecard').insertAdjacentHTML('beforeend',btn('toLogin','返回登入','left','link wide'))
 }
 async function resetPage(){
+  clearHostedPage()
   const who=await post('auth/link',{token:resetToken})
   authPage(who.username?'重設密碼':'啟用你的帳號',`<p>${h(who.name)}，${who.username?'請設定新密碼。其他裝置會登出。':'設定帳號密碼後，原有的報名與帳單都會保留。'}</p>
   <form id="siteReset" class="stack-form">${accountField(who.username,!!who.username)}${passwordFields()}<button class="btn primary wide">${who.username?'儲存新密碼':'啟用帳號'}</button></form>`)
@@ -81,15 +113,17 @@ async function hostedRequest(a){
 }
 async function enter(){
   live=await post('club',{type:'load'});setNetworkStale(false)
+  const wanted=hash.has('page')?Number(hash.get('page')):initialEvent?0:retainedHostedPage()
   // Cleared only once signed in: a visitor who is not still needs the invitation to register.
   clearInviteContext();invite='';resetToken=''
-  const wanted=Number(hash.get('page'))
   history.replaceState(null,'','/')
-  finishLogin()
+  page=0;finishLogin()
   if(wanted&&navPages().includes(wanted))goto(wanted)
+  else rememberHostedPage(page)
   if(siteNotice){notice(siteNotice);siteNotice=''}
 }
 async function hostedStart(){
+  setupLogoutChannel()
   authPage('正在確認登入狀態…','<p role="status">請稍候，正在讀取網站。若網路中斷，稍後可重新試一次。</p>')
   resetToken=hash.get('reset')||'';siteNotice=hash.get('notice')||''
   beginInviteContext()
@@ -141,6 +175,7 @@ async function exportMonth(){
 }
 async function signOut(){
   try{await post('auth/logout')}catch{throw Error('尚無法確認已登出，請重新連線後再按登出。共用裝置請勿直接離開。')}
+  clearHostedPage();notifyLogout()
   // Clear the local view before making any optional sign-in metadata request.
   db=live=raw=null
   clearInviteContext();invite=initialEvent=resetToken=siteNotice=authNotice=''
