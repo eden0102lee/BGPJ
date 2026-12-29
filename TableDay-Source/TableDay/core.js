@@ -234,6 +234,12 @@ function tableDay(){
   }
   function validEvent(s,data,old=null){
     if(!data||!validDate(data.date)||!timeOK(data.start)||!timeOK(data.end)||data.start===data.end&&data.end!=='00:00')fail('起訖時間需為 10 分鐘間隔，且開始與結束不能相同。')
+    // A submitted or settled claim is a historical snapshot of the activity date.
+    // Rescheduling that date would move bills and monthly reports away from it.
+    if(old&&old.date!==data.date){
+      const refs=new Set(old.people.map(p=>p.id))
+      if(old.people.some(p=>p.paid)||s.claims.some(c=>['pending','approved'].includes(c.state)&&(c.code===old.code||refs.has(c.ref))))fail('已有收款或核銷紀錄，不能變更活動日期，避免帳單與月報不一致。')
+    }
     if(old?.date!==data.date)openMonth(s,data.date)
     const e={title:clean(data.title,40),place:venue,date:data.date,start:data.start,end:data.end,art:num(data.art,0,3),cap:num(data.cap,1,100),fee:num(data.fee,0,10000000),note:clean(data.note||'',220,true),closed:!!old&&!!data.closed}
     if(old)e.code=old.code
@@ -617,7 +623,7 @@ function tableDay(){
       const old=a.event?.code?eventBy(s,a.event.code):null
       if(old&&!canManage(me,old))fail('只能管理自己發起的活動。')
       const e=validEvent(s,{...a.event,fee:admin?a.event.fee:old?.fee??defaultFee},old)
-      if(!old&&ends(e)<=now()&&!admin)fail('請選擇尚未結束的活動時段。')
+      if(!admin&&ends(e)<=now()&&(!old||ends(old)>now()))fail('請選擇尚未結束的活動時段。')
       if(old){Object.assign(old,e);return old.code}
       return publish(s,{...e,closed:!!a.event.closed},me.id)
     }
@@ -806,7 +812,7 @@ function tableDay(){
     return [...(v.caps.requests?v.proposals:[]),...(v.caps.money?v.claims:[])].filter(r=>r.state==='pending'&&r.author!==v.me?.id)
   }
   const stateName={pending:'待審核',approved:'已核准',rejected:'已退回',withdrawn:'已撤回'}
-  function bot(s,msg,user,name='',admin=false,receiptHelp='傳送 Uber Eats PDF 建立分帳'){
+  function bot(s,msg,user,name='',admin=false,receiptHelp='傳送 Uber Eats PDF 建立分帳',web={}){
     upgrade(s)
     if(!admin&&name&&!actor(s,user))register(s,user,name,user.startsWith('line:')?'line':'sim')
     const v=view(s,user,admin), me=v.me
@@ -820,7 +826,7 @@ function tableDay(){
     const dOf=x=>x==='明天'?plus(day(),1):x==='今天'||!x?day():x
     if(['活動','參加','報名','查活動','開團','查詢','最近有什麼活動','有什麼活動','近期活動'].includes(text)){
       const parts=list.filter(e=>status(e)!=='已結束').slice(0,10).map(info)
-      return parts.length?parts.join('\n\n')+'\n\n點「參加」選擇人數，或輸入「參加 編號 +2」帶兩人。':'目前沒有開放中的活動。'
+      return parts.length?parts.join('\n\n')+'\n\n點「參加」選擇總人數（含本人），或輸入「參加 編號 3人」（本人與兩位同行）；「+2」表示額外同行兩人。':'目前沒有開放中的活動。'
     }
     if(cmd==='時段'||cmd==='場地'||/^(今天|明天)(有什麼活動|有空嗎|有活動嗎|有什麼團|有開團嗎)$/.test(text)){
       const d=dOf(/^(今天|明天)/.test(text)?text.slice(0,2):n)
@@ -833,8 +839,10 @@ function tableDay(){
       return dispatch({type:'attend',code:n,extra:Number(tail),arrival:p.arrival,departure:p.departure,memo:p.memo})
     }
     if(['報名','參加','+1','備註','到離'].includes(cmd)){
+      const totalParty=tail.match(/^(\d+)人(?: |$)/)
+      if(['報名','參加','+1'].includes(cmd)&&(!totalParty&&/^\d+(?: |$)/.test(tail)||totalParty&&Number(totalParty[1])<1))fail('請明確指定總參加人數，例如「參加 '+n+' 3人」（含本人），或「參加 '+n+' +2」（額外同行）。')
       const companions=tail.match(/^\+(\d+)(?: |$)/)
-      const note=companions?tail.slice(companions[0].length):tail
+      const note=companions?tail.slice(companions[0].length):totalParty&&['報名','參加','+1'].includes(cmd)?tail.slice(totalParty[0].length):tail
       const extra=note.match(/^(\d\d:\d\d|-) (\d\d:\d\d|-)(?: (.*))?$/)
       const data=extra?{arrival:extra[1]==='-'?'':extra[1],departure:extra[2]==='-'?'':midnight(extra[2]),memo:extra[3]||''}:{memo:note}
       if(cmd==='備註'||cmd==='到離'){
@@ -848,7 +856,7 @@ function tableDay(){
       if(admin)fail('請用朋友身分參加活動。')
       if(!me)fail('請先連結 LINE 名稱。')
       if(!companions&&/^[+-]/.test(tail))fail('請用「參加 '+n+' +2」指定同行人數。')
-      const result=dispatch({type:'join',code:n,extra:companions?Number(companions[1]):0,...data})
+      const result=dispatch({type:'join',code:n,extra:companions?Number(companions[1]):totalParty?Number(totalParty[1])-1:0,...data})
       return result+'\n'+info(eventBy(s,n))+'\n可輸入「同行 '+n+' +2」設定額外人數，或「到離 '+n+' 19:10 21:50 晚到」。'
     }
     if(cmd==='候補'){
@@ -881,11 +889,16 @@ function tableDay(){
       }
       if(status(item)!=='報名中')return info(item)+(status(item)==='已額滿'?'\n活動已額滿，可輸入「候補 '+n+' +0」加入候補。':'\n這一場已無法報名，請選擇其他活動。')
       const left=item.cap-seats(item)
-      return info(item)+'\n'+(left===1?'僅剩 1 個名額，可報名本人。':'請選擇同行人數，最多再帶 '+(left-1)+' 人。也可輸入「參加 '+n+' +'+Math.min(2,left-1)+'」。')
+      return info(item)+'\n'+(left===1?'僅剩 1 個名額，可報名本人。':'請選擇同行人數（總人數含本人），最多再帶 '+(left-1)+' 人。也可輸入「參加 '+n+' +'+Math.min(2,left-1)+'」。')
     }
+    const billsLink=web.bills?'\n網站帳單與申請核銷：'+web.bills:'\n請到網站的「帳單」查看與申請核銷。'
+    if(text==='網站')return web.home?'信義桌遊小屋網站：'+web.home+billsLink:'請向屋主取得網站連結。'
+    if(/^(撤回申請|撤回核銷|取消核銷|撤回付款)(?: |$)/.test(text))return '尚未核銷的申請可到網站帳單頁點「我的申請」撤回；已核銷請聯絡屋主。'+billsLink
+    if(/^(付款方式|如何付款|怎麼付款)$/.test(text))return '請依屋主提供的方式完成付款，再到網站帳單申請核銷；送出後等待屋主確認。'+billsLink
+    if(['付款','申請核銷','已付款','我已付款'].includes(cmd)&&!n)return bot(s,'帳單',user,name,admin,receiptHelp,web)+billsLink
     if(cmd==='付款'){
       const b=lookup(v.bills.filter(r=>!r.waiting&&!r.paid),n)
-      return b.date+' '+b.title+' · '+b.kind+(b.count>1?'（含同行共 '+b.count+' 人）':'')+' '+cash(b.amount)+'\n已付款再選擇付款方式送審。送出後須等核銷確認。'
+      return b.date+' '+b.title+' · '+b.kind+(b.count>1?'（含同行共 '+b.count+' 人）':'')+' '+cash(b.amount)+'\n已付款再選擇付款方式送審。送出後須等核銷確認。'+billsLink
     }
     if(['申請核銷','已付款','我已付款'].includes(cmd)){
       const b=lookup(v.bills,n),[method,...other]=tail.replace(/^LINE Pay/,'LINEPay').split(' ')
@@ -906,7 +919,7 @@ function tableDay(){
       return report.month+' 小屋收支（僅入場費）\n上月盈餘 '+cash(report.previousNet)+'（實收 '+cash(report.budget)+' − 支出 '+cash(report.previousSpent)+'）\n本月預算 '+cash(report.budget)+'，依上月實收入場費分配\n本月已收 '+cash(report.paid)+' · 支出 '+cash(report.spent)+' · 結餘 '+cash(report.paid-report.spent)+'\n'+report.cats.map(c=>c.label+' '+c.ratio+'% 預算 '+cash(c.plan)+' / 已用 '+cash(c.spent)).join('\n')+'\n\n支出明細\n'+(report.expenses.map(e=>e.date+' '+categories[e.cat]+' · '+e.label+' '+cash(e.amount)).join('\n')||'本月尚無支出。')
     }
     if(text==='我的申請'){
-      return [...v.proposals,...v.claims].filter(p=>p.author===me?.id).sort((a,b)=>b.sent.localeCompare(a.sent)).slice(0,16).map(p=>(p.event?p.event.title:p.title+' '+cash(p.amount))+' · '+(p.event&&p.state==='pending'?'待承接':p.event&&p.state==='approved'?'已開團':p.amount&&p.state==='approved'?'已核銷':stateName[p.state])+(p.code?' #'+p.code:'')+(p.reason?'\n'+p.reason:'')).join('\n\n')||'還沒有送出申請。'
+      return [...v.proposals,...v.claims].filter(p=>p.author===me?.id).sort((a,b)=>b.sent.localeCompare(a.sent)).slice(0,16).map(p=>(p.event?p.event.title:p.title+' '+cash(p.amount))+' · '+(p.event&&p.state==='pending'?'待承接':p.event&&p.state==='approved'?'已開團':p.amount&&p.state==='approved'?'已核銷':p.amount&&p.state==='pending'?'待核銷':stateName[p.state])+(p.code?' #'+p.code:'')+(p.reason?'\n'+p.reason:'')).join('\n\n')||'還沒有送出申請。'
     }
     if(text==='待審'||text==='待審核'){
       if(!v.caps.requests&&!v.caps.money)fail('目前是一般會員，可輸入「我的申請」查詢進度。')
@@ -930,7 +943,7 @@ function tableDay(){
     if(chosen?.waitPosition&&status(chosen)!=='已結束'){
       out.push(['取消候補 #'+chosen.code,'取消候補 '+chosen.code])
     }else if(target){
-      for(let n=0;n<Math.min(6,target.cap-seats(target));n++)out.push([(n===0?'本人':'同行 +'+n)+' '+cash(target.fee*(n+1)),'參加 '+target.code+' +'+n])
+      for(let n=0;n<Math.min(6,target.cap-seats(target));n++)out.push([('共 '+(n+1)+' 人（含本人）')+' '+cash(target.fee*(n+1)),'參加 '+target.code+' +'+n])
     }else if(myEvent){
       const mine=myEvent.people.find(p=>p.mine)
       if(!mine.paid&&!mine.waiting)for(let n=0;n<=Math.min(4,myEvent.cap-seats(myEvent)+(mine.extra||0));n++){
@@ -940,7 +953,7 @@ function tableDay(){
       const number=text.split(' ')[1]
       const usual=v.usualMethod
       for(const method of [...payMethods].sort((a,b)=>(b===usual)-(a===usual)))out.push([(method===usual?'常用 · ':'已付 · ')+method,'申請核銷 '+number+' '+method])
-    }else if(/帳單|費用|多少|賬單|帳款|應付金額/.test(text)){
+    }else if(/帳單|費用|多少|賬單|帳款|應付金額/.test(text)||/^(付款|申請核銷|已付款|我已付款)$/.test(text)){
       for(const b of v.bills.filter(b=>!b.paid&&!b.waiting).slice(0,7))out.push(['申請 '+(b.code?'#'+b.code:'餐費 '+ref(b.ref).slice(0,4))+' '+cash(b.amount),'付款 '+ref(b.ref)])
     }else if(!admin){
       const events=sorted(v.events)

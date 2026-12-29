@@ -95,3 +95,6 @@ dd{margin:0;text-align:right;font-weight:600;overflow-wrap:anywhere}
  .office td:last-child:has(.btn){grid-column:1/-1;text-align:left}.office td select{width:100%}.toolbar .find{width:100%}.toolbar .reviewtabs{display:flex}
  .tile{padding:13px 14px}.tile strong{font-size:1.3rem}.formfoot{align-items:stretch;flex-direction:column}
 }
+
+/* Persistent connection and in-flight feedback, outside re-rendered content. */
+#network-status:not([hidden]){position:fixed;z-index:90;top:max(8px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);width:max-content;max-width:calc(100vw - 24px);padding:9px 14px;border:1px solid #9b6729;border-radius:10px;background:#fff2d7;color:#57380e;font-size:.88rem;line-height:1.45;box-shadow:0 2px 10px #0002;pointer-events:none}

@@ -944,6 +944,12 @@ function tableDay(){
   }
   function validEvent(s,data,old=null){
     if(!data||!validDate(data.date)||!timeOK(data.start)||!timeOK(data.end)||data.start===data.end&&data.end!=='00:00')fail('起訖時間需為 10 分鐘間隔，且開始與結束不能相同。')
+    // A submitted or settled claim is a historical snapshot of the activity date.
+    // Rescheduling that date would move bills and monthly reports away from it.
+    if(old&&old.date!==data.date){
+      const refs=new Set(old.people.map(p=>p.id))
+      if(old.people.some(p=>p.paid)||s.claims.some(c=>['pending','approved'].includes(c.state)&&(c.code===old.code||refs.has(c.ref))))fail('已有收款或核銷紀錄，不能變更活動日期，避免帳單與月報不一致。')
+    }
     if(old?.date!==data.date)openMonth(s,data.date)
     const e={title:clean(data.title,40),place:venue,date:data.date,start:data.start,end:data.end,art:num(data.art,0,3),cap:num(data.cap,1,100),fee:num(data.fee,0,10000000),note:clean(data.note||'',220,true),closed:!!old&&!!data.closed}
     if(old)e.code=old.code
@@ -1327,7 +1333,7 @@ function tableDay(){
       const old=a.event?.code?eventBy(s,a.event.code):null
       if(old&&!canManage(me,old))fail('只能管理自己發起的活動。')
       const e=validEvent(s,{...a.event,fee:admin?a.event.fee:old?.fee??defaultFee},old)
-      if(!old&&ends(e)<=now()&&!admin)fail('請選擇尚未結束的活動時段。')
+      if(!admin&&ends(e)<=now()&&(!old||ends(old)>now()))fail('請選擇尚未結束的活動時段。')
       if(old){Object.assign(old,e);return old.code}
       return publish(s,{...e,closed:!!a.event.closed},me.id)
     }
@@ -1516,7 +1522,7 @@ function tableDay(){
     return [...(v.caps.requests?v.proposals:[]),...(v.caps.money?v.claims:[])].filter(r=>r.state==='pending'&&r.author!==v.me?.id)
   }
   const stateName={pending:'待審核',approved:'已核准',rejected:'已退回',withdrawn:'已撤回'}
-  function bot(s,msg,user,name='',admin=false,receiptHelp='傳送 Uber Eats PDF 建立分帳'){
+  function bot(s,msg,user,name='',admin=false,receiptHelp='傳送 Uber Eats PDF 建立分帳',web={}){
     upgrade(s)
     if(!admin&&name&&!actor(s,user))register(s,user,name,user.startsWith('line:')?'line':'sim')
     const v=view(s,user,admin), me=v.me
@@ -1530,7 +1536,7 @@ function tableDay(){
     const dOf=x=>x==='明天'?plus(day(),1):x==='今天'||!x?day():x
     if(['活動','參加','報名','查活動','開團','查詢','最近有什麼活動','有什麼活動','近期活動'].includes(text)){
       const parts=list.filter(e=>status(e)!=='已結束').slice(0,10).map(info)
-      return parts.length?parts.join('\n\n')+'\n\n點「參加」選擇人數，或輸入「參加 編號 +2」帶兩人。':'目前沒有開放中的活動。'
+      return parts.length?parts.join('\n\n')+'\n\n點「參加」選擇總人數（含本人），或輸入「參加 編號 3人」（本人與兩位同行）；「+2」表示額外同行兩人。':'目前沒有開放中的活動。'
     }
     if(cmd==='時段'||cmd==='場地'||/^(今天|明天)(有什麼活動|有空嗎|有活動嗎|有什麼團|有開團嗎)$/.test(text)){
       const d=dOf(/^(今天|明天)/.test(text)?text.slice(0,2):n)
@@ -1543,8 +1549,10 @@ function tableDay(){
       return dispatch({type:'attend',code:n,extra:Number(tail),arrival:p.arrival,departure:p.departure,memo:p.memo})
     }
     if(['報名','參加','+1','備註','到離'].includes(cmd)){
+      const totalParty=tail.match(/^(\d+)人(?: |$)/)
+      if(['報名','參加','+1'].includes(cmd)&&(!totalParty&&/^\d+(?: |$)/.test(tail)||totalParty&&Number(totalParty[1])<1))fail('請明確指定總參加人數，例如「參加 '+n+' 3人」（含本人），或「參加 '+n+' +2」（額外同行）。')
       const companions=tail.match(/^\+(\d+)(?: |$)/)
-      const note=companions?tail.slice(companions[0].length):tail
+      const note=companions?tail.slice(companions[0].length):totalParty&&['報名','參加','+1'].includes(cmd)?tail.slice(totalParty[0].length):tail
       const extra=note.match(/^(\d\d:\d\d|-) (\d\d:\d\d|-)(?: (.*))?$/)
       const data=extra?{arrival:extra[1]==='-'?'':extra[1],departure:extra[2]==='-'?'':midnight(extra[2]),memo:extra[3]||''}:{memo:note}
       if(cmd==='備註'||cmd==='到離'){
@@ -1558,7 +1566,7 @@ function tableDay(){
       if(admin)fail('請用朋友身分參加活動。')
       if(!me)fail('請先連結 LINE 名稱。')
       if(!companions&&/^[+-]/.test(tail))fail('請用「參加 '+n+' +2」指定同行人數。')
-      const result=dispatch({type:'join',code:n,extra:companions?Number(companions[1]):0,...data})
+      const result=dispatch({type:'join',code:n,extra:companions?Number(companions[1]):totalParty?Number(totalParty[1])-1:0,...data})
       return result+'\n'+info(eventBy(s,n))+'\n可輸入「同行 '+n+' +2」設定額外人數，或「到離 '+n+' 19:10 21:50 晚到」。'
     }
     if(cmd==='候補'){
@@ -1591,11 +1599,16 @@ function tableDay(){
       }
       if(status(item)!=='報名中')return info(item)+(status(item)==='已額滿'?'\n活動已額滿，可輸入「候補 '+n+' +0」加入候補。':'\n這一場已無法報名，請選擇其他活動。')
       const left=item.cap-seats(item)
-      return info(item)+'\n'+(left===1?'僅剩 1 個名額，可報名本人。':'請選擇同行人數，最多再帶 '+(left-1)+' 人。也可輸入「參加 '+n+' +'+Math.min(2,left-1)+'」。')
+      return info(item)+'\n'+(left===1?'僅剩 1 個名額，可報名本人。':'請選擇同行人數（總人數含本人），最多再帶 '+(left-1)+' 人。也可輸入「參加 '+n+' +'+Math.min(2,left-1)+'」。')
     }
+    const billsLink=web.bills?'\n網站帳單與申請核銷：'+web.bills:'\n請到網站的「帳單」查看與申請核銷。'
+    if(text==='網站')return web.home?'信義桌遊小屋網站：'+web.home+billsLink:'請向屋主取得網站連結。'
+    if(/^(撤回申請|撤回核銷|取消核銷|撤回付款)(?: |$)/.test(text))return '尚未核銷的申請可到網站帳單頁點「我的申請」撤回；已核銷請聯絡屋主。'+billsLink
+    if(/^(付款方式|如何付款|怎麼付款)$/.test(text))return '請依屋主提供的方式完成付款，再到網站帳單申請核銷；送出後等待屋主確認。'+billsLink
+    if(['付款','申請核銷','已付款','我已付款'].includes(cmd)&&!n)return bot(s,'帳單',user,name,admin,receiptHelp,web)+billsLink
     if(cmd==='付款'){
       const b=lookup(v.bills.filter(r=>!r.waiting&&!r.paid),n)
-      return b.date+' '+b.title+' · '+b.kind+(b.count>1?'（含同行共 '+b.count+' 人）':'')+' '+cash(b.amount)+'\n已付款再選擇付款方式送審。送出後須等核銷確認。'
+      return b.date+' '+b.title+' · '+b.kind+(b.count>1?'（含同行共 '+b.count+' 人）':'')+' '+cash(b.amount)+'\n已付款再選擇付款方式送審。送出後須等核銷確認。'+billsLink
     }
     if(['申請核銷','已付款','我已付款'].includes(cmd)){
       const b=lookup(v.bills,n),[method,...other]=tail.replace(/^LINE Pay/,'LINEPay').split(' ')
@@ -1616,7 +1629,7 @@ function tableDay(){
       return report.month+' 小屋收支（僅入場費）\n上月盈餘 '+cash(report.previousNet)+'（實收 '+cash(report.budget)+' − 支出 '+cash(report.previousSpent)+'）\n本月預算 '+cash(report.budget)+'，依上月實收入場費分配\n本月已收 '+cash(report.paid)+' · 支出 '+cash(report.spent)+' · 結餘 '+cash(report.paid-report.spent)+'\n'+report.cats.map(c=>c.label+' '+c.ratio+'% 預算 '+cash(c.plan)+' / 已用 '+cash(c.spent)).join('\n')+'\n\n支出明細\n'+(report.expenses.map(e=>e.date+' '+categories[e.cat]+' · '+e.label+' '+cash(e.amount)).join('\n')||'本月尚無支出。')
     }
     if(text==='我的申請'){
-      return [...v.proposals,...v.claims].filter(p=>p.author===me?.id).sort((a,b)=>b.sent.localeCompare(a.sent)).slice(0,16).map(p=>(p.event?p.event.title:p.title+' '+cash(p.amount))+' · '+(p.event&&p.state==='pending'?'待承接':p.event&&p.state==='approved'?'已開團':p.amount&&p.state==='approved'?'已核銷':stateName[p.state])+(p.code?' #'+p.code:'')+(p.reason?'\n'+p.reason:'')).join('\n\n')||'還沒有送出申請。'
+      return [...v.proposals,...v.claims].filter(p=>p.author===me?.id).sort((a,b)=>b.sent.localeCompare(a.sent)).slice(0,16).map(p=>(p.event?p.event.title:p.title+' '+cash(p.amount))+' · '+(p.event&&p.state==='pending'?'待承接':p.event&&p.state==='approved'?'已開團':p.amount&&p.state==='approved'?'已核銷':p.amount&&p.state==='pending'?'待核銷':stateName[p.state])+(p.code?' #'+p.code:'')+(p.reason?'\n'+p.reason:'')).join('\n\n')||'還沒有送出申請。'
     }
     if(text==='待審'||text==='待審核'){
       if(!v.caps.requests&&!v.caps.money)fail('目前是一般會員，可輸入「我的申請」查詢進度。')
@@ -1640,7 +1653,7 @@ function tableDay(){
     if(chosen?.waitPosition&&status(chosen)!=='已結束'){
       out.push(['取消候補 #'+chosen.code,'取消候補 '+chosen.code])
     }else if(target){
-      for(let n=0;n<Math.min(6,target.cap-seats(target));n++)out.push([(n===0?'本人':'同行 +'+n)+' '+cash(target.fee*(n+1)),'參加 '+target.code+' +'+n])
+      for(let n=0;n<Math.min(6,target.cap-seats(target));n++)out.push([('共 '+(n+1)+' 人（含本人）')+' '+cash(target.fee*(n+1)),'參加 '+target.code+' +'+n])
     }else if(myEvent){
       const mine=myEvent.people.find(p=>p.mine)
       if(!mine.paid&&!mine.waiting)for(let n=0;n<=Math.min(4,myEvent.cap-seats(myEvent)+(mine.extra||0));n++){
@@ -1650,7 +1663,7 @@ function tableDay(){
       const number=text.split(' ')[1]
       const usual=v.usualMethod
       for(const method of [...payMethods].sort((a,b)=>(b===usual)-(a===usual)))out.push([(method===usual?'常用 · ':'已付 · ')+method,'申請核銷 '+number+' '+method])
-    }else if(/帳單|費用|多少|賬單|帳款|應付金額/.test(text)){
+    }else if(/帳單|費用|多少|賬單|帳款|應付金額/.test(text)||/^(付款|申請核銷|已付款|我已付款)$/.test(text)){
       for(const b of v.bills.filter(b=>!b.paid&&!b.waiting).slice(0,7))out.push(['申請 '+(b.code?'#'+b.code:'餐費 '+ref(b.ref).slice(0,4))+' '+cash(b.amount),'付款 '+ref(b.ref)])
     }else if(!admin){
       const events=sorted(v.events)
@@ -1843,7 +1856,17 @@ const input=(name,value='',type='text',extra='')=>`<input type="${type}" name="$
 const opts=(arr,value)=>arr.map(v=>`<option ${v===value?'selected':''} value="${h(v)}">${h(v)}</option>`).join('')
 const empty=(t,icon='calendar',cta='')=>`<div class="empty">${ic(icon,32)}<span>${t}</span>${cta}</div>`
 function notice(text){toast.textContent=text;toast.classList.add('show');clearTimeout(timer);timer=setTimeout(()=>toast.classList.remove('show'),3500)}
-function problem(e){let el=$('#issue');if(el){el.textContent=e.message||e;el.hidden=false;el.scrollIntoView({block:'nearest'})}else notice(e.message||e)}
+let networkStale=false,refreshInFlight=false
+function syncNetworkStatus(){
+ if(!HOSTED)return
+ const el=$('#network-status')
+ if(!el)return
+ const message=[waiting?'處理中，請稍候；請勿重複送出。':'',db&&networkStale?'目前無法更新，畫面可能不是最新資料。網路恢復後會重新讀取。':''].filter(Boolean).join(' ')
+ if(el.textContent!==message)el.textContent=message
+ el.hidden=!message
+}
+function setNetworkStale(value){networkStale=value;syncNetworkStatus()}
+function problem(e){let el=$('#issue');if(el){el.textContent=e.message||e;el.hidden=false;el.scrollIntoView({block:'nearest'});el.focus?.({preventScroll:true})}else notice(e.message||e)}
 async function request(a,pdf=false){
   if(HOSTED)return hostedRequest(a)
   const idToken=lineRequested&&lineSdk?.getIDToken()
@@ -1873,7 +1896,7 @@ async function update(action){
     storage.put(mode,temp);raw=temp;db=C.view(raw,activeUser(),!asFriend)
   }else{
     const data=await request(action)
-    db=live=data;out=data.result
+    db=live=data;out=data.result;if(HOSTED)setNetworkStale(false)
   }
   render()
   return out
@@ -1883,7 +1906,7 @@ function show(title,body,key='',className=''){
   modal=key||'dialog';document.body.classList.add('locked')
   const old=$('.modalbody')?.scrollTop||0,oldKey=layer.dataset.key
   layer.dataset.key=modal
-  layer.innerHTML=`<div class="shade"><section role="dialog" aria-modal="true" aria-labelledby="modal-title" class="modal ${className}"><div class="modalhead"><h2 id="modal-title">${title}</h2>${ib('close','close','關閉')}</div><div class="modalbody"><div class="issue" id="issue" hidden></div>${body}</div></section></div>`
+  layer.innerHTML=`<div class="shade"><section role="dialog" aria-modal="true" aria-labelledby="modal-title" class="modal ${className}"><div class="modalhead"><h2 id="modal-title">${title}</h2>${ib('close','close','關閉')}</div><div class="modalbody"><div class="issue" id="issue" role="alert" aria-live="assertive" tabindex="-1" hidden></div>${body}</div></section></div>`
   const auto=layer.querySelector('[autofocus]')||layer.querySelector('button')
   auto?.focus({preventScroll:true})
   if(oldKey===modal)$('.modalbody').scrollTop=old
@@ -1918,7 +1941,8 @@ const onDay=d=>sorted(db.events.filter(e=>!e.cancelled&&e.date===d))
 const venueOnDay=d=>sorted(C.during(db.events.filter(e=>!e.cancelled),d))
 const event=code=>db.events.find(e=>e.code===code)
 const order=id=>db.orders.find(o=>o.id===id)
-function badge(e){const t=status(e);return `<span class="tag ${t==='報名中'?'open':t==='已額滿'?'full':''}">${t}</span>`}
+const displayEventStatus=e=>e.closed&&status(e)!=='已結束'&&status(e)!=='已取消'?'已截止':status(e)
+function badge(e){const t=displayEventStatus(e);return `<span class="tag ${t==='報名中'?'open':t==='已額滿'?'full':''}">${t}</span>`}
 function card(e){
   const mine=e.people.find(x=>x.mine)
   return `<article class="event" data-act="detail:${e.code}"><div class="cover">${art(e.art)}</div><div class="event-body"><div class="event-title"><h3>${h(e.title)}</h3>${badge(e)}</div><div class="meta">${ic('calendar',17)}<span>${e.date===day()?'今天，':e.date===plus(day(),1)?'明天，':e.date<day()&&status(e)!=='已結束'?'進行中，':''}${dateText(e.date)}<span class="gap"></span>${C.span(e,' – ')}</span></div><div class="meta">${ic('pin',17)}${h(e.place)}<span class="pipe"></span>${ic('coin',17)}${e.fee?cash(e.fee)+' / 人':'免費'}</div><div class="people"><div class="stack">${e.people.slice(0,4).map((p,i)=>avatar(p.name,i+(+e.code%3))).join('')}${C.seats(e)>Math.min(4,e.people.length)?`<span>+${C.seats(e)-Math.min(4,e.people.length)}</span>`:''}</div><span><b>${C.seats(e)}</b> / ${e.cap} 人</span></div></div>${btn((!db.admin&&!mine&&status(e)==='報名中'?'participate:':'detail:')+e.code,e.manage?'管理活動':mine?'我的報名':e.waitPosition?'候補中':status(e)==='報名中'?'參加':'活動詳情','','outline manage')}</article>`
@@ -1932,13 +1956,13 @@ function calendar(){
   return `<section class="panel calendar"><div class="split"><h3>${t.getUTCFullYear()} 年 ${t.getUTCMonth()+1} 月</h3><div class="inline tiny">${ib('month:-1','left','上個月')}${btn('today','今天','','todaybtn')}${ib('month:1','right','下個月')}</div></div><div class="grid7 week">${[...'日一二三四五六'].map(d=>'<span>'+d+'</span>').join('')}</div><div class="grid7">${cells}</div><div class="legend"><span><em></em>有活動</span><span><em class="gold"></em>已額滿</span></div></section>`
 }
 function homeList(){
-  const es=sorted(db.events).filter(e=>!e.cancelled&&(filter==='已結束'?status(e)==='已結束':filter==='全部'?e.date>=day()||status(e)!=='已結束':filter==='已報名'?e.people.some(p=>p.mine):status(e)===filter)).filter(e=>(e.title+' '+e.place+' '+e.code+' '+e.date).toLowerCase().includes(q.toLowerCase()))
+  const es=sorted(db.events).filter(e=>!e.cancelled&&(filter==='已結束'?status(e)==='已結束':filter==='全部'?e.date>=day()||status(e)!=='已結束':filter==='我的活動'?e.people.some(p=>p.mine)||e.waitPosition>0:displayEventStatus(e)===filter)).filter(e=>(e.title+' '+e.place+' '+e.code+' '+e.date).toLowerCase().includes(q.toLowerCase()))
   return es.length?es.slice(0,more?9999:6).map(card).join('')+(es.length>6&&!more?btn('more','查看更多活動','','soft wide'):''):empty('目前沒有符合的活動','calendar',db.caps.publish?btn('new','新增活動','plus','primary'):'')
 }
 function home(){
   const today=venueOnDay(day())
   return `<section class="hero">${scene}<div class="hero-body"><div class="hero-date">${ic('calendar',18)}${dayHeader(day())}</div><h1>今天有 <strong>${today.length}</strong> 場活動</h1><div class="inline">${db.admin?btn('new','新增活動','plus','primary')+btn('import','匯入外送單','receipt','hero2'):db.caps.publish?btn('new','新增活動','plus','primary')+btn('pane:events','開團需求','list','hero2'):btn('new','申請開團','plus','primary')+btn('myrequests','我的申請','list','hero2')}</div></div></section>
-  ${reminderBanner()}<div class="columns"><section class="main-col"><div class="section-title"><h2>近期活動</h2><div class="inline tiny"><div class="segments">${['全部','報名中',db.admin?'已額滿':'已報名','已結束'].map(t=>btn('filter:'+t,t,'',filter===t?'active':'')).join('')}</div>${ib('search','search','搜尋活動','search')}</div></div>${showSearch?`<div class="searchrow">${input('query',q,'search','id="query" placeholder="搜尋名稱、編號或日期"')}${ib('search','close','關閉搜尋')}</div>`:''}<div class="elist" id="events">${homeList()}</div></section>
+  ${reminderBanner()}<div class="columns"><section class="main-col"><div class="section-title"><h2>近期活動</h2><div class="inline tiny"><div class="segments">${['全部','報名中',db.admin?'已額滿':'我的活動','已結束'].map(t=>btn('filter:'+t,t,'',filter===t?'active':'')).join('')}</div>${ib('search','search','搜尋活動','search')}</div></div>${showSearch?`<div class="searchrow">${input('query',q,'search','id="query" placeholder="搜尋名稱、編號或日期"')}${ib('search','close','關閉搜尋')}</div>`:''}<div class="elist" id="events">${homeList()}</div></section>
   <aside>${calendar()}${summary(onDay(day()))}</aside></div>`
 }
 function sums(es){
@@ -2019,12 +2043,21 @@ function ratioForm(){
  show(r.month+' 預算比例',`<form id="ratioForm" class="formgrid">${r.cats.map((c,i)=>field(c.label+'（%）',input('pct',c.ratio,'number','required min="0" max="100" step="1"'),'fullrow')).join('')}<p class="hint fullrow">以 ${r.previousMonth} 實收入場費 ${cash(r.budget)} 分配，合計需為 100%。設定只套用這個月，不改變已記錄的支出。</p><button class="btn primary fullrow">套用比例</button></form>`)
 }
 const forDate=()=>db.orders.filter(o=>o.date===focus)
+// Only a uniquely linked member identifies the same diner across receipts.
+function dinerIdentity(o,r){
+  const links=(o.links||[]).filter(l=>l.name===r.name)
+  const member=links.length===1&&db.contacts.find(m=>m.id===links[0].member)
+  if(member)return {key:JSON.stringify(['member',member.id]),name:member.name+' · '+C.ref(member.id)}
+  const reason=links.length?'待核對':'未連結'
+  return {key:JSON.stringify(['diner',o.id,r.name]),name:r.name+' · '+reason+' · '+o.shop+' ('+C.ref(o.id)+')'}
+}
 function combined(){
   const map=new Map()
   for(const o of forDate())for(const r of C.shares(o)){
-    const record=map.get(r.name)||{name:r.name,base:0,fee:0,total:0,paid:0,n:0}
+    const {key,name}=dinerIdentity(o,r)
+    const record=map.get(key)||{name,base:0,fee:0,total:0,paid:0,n:0}
     record.base+=r.base;record.fee+=r.fee;record.total+=r.amount;record.paid+=r.paid?r.amount:0;record.n++
-    map.set(r.name,record)
+    map.set(key,record)
   }
   return [...map.values()]
 }
@@ -2051,7 +2084,7 @@ function delivery(){
  `<div class="split datebar">${datePicker()}<div class="inline">${recent.length?`<select id="recent" aria-label="有訂單的日期"><option value="">查看其他訂單日</option>${opts(recent,'')}</select>`:''}</div></div>`+
  metrics([['外送單',list.length+' 筆'],['當日代收',cash(amt)],['已收款',cash(paid)],['待收款',cash(amt-paid)]])+
  `<div class="columns"><div class="elist">${list.map(orderPanel).join('')||empty('這天還沒有外送單。','food',btn('import','傳送 Uber Eats PDF','upload','primary'))}</div>
- <aside><section class="panel"><div class="split"><h3>每人合計</h3><span class="quiet">${rows.length} 人</span></div><p>僅計外送，不含入場費。</p>${rows.map(r=>`<div class="split totalrow"><div><b>${h(r.name)}</b><small>${r.n} 筆 · ${r.total===r.paid?'已結清':'待收 '+cash(r.total-r.paid)}</small></div><strong>${cash(r.total)}</strong></div>`).join('')}
+ <aside><section class="panel"><div class="split"><h3>每人合計</h3><span class="quiet">${rows.length} 組</span></div><p>僅計外送，不含入場費。依已連結會員合計，未連結或待核對的餐費各自列出。</p>${rows.map(r=>`<div class="split totalrow"><div><b>${h(r.name)}</b><small>${r.n} 筆 · ${r.total===r.paid?'已結清':'待收 '+cash(r.total-r.paid)}</small></div><strong>${cash(r.total)}</strong></div>`).join('')}
  ${list.length?btn('copyday','複製當日分帳','copy','primary wide')+(raw&&db.admin?btn('dayChat','在屋主私訊預覽','line','outline wide'):''):mode==='demo'&&db.admin?btn('sample','試用範例收據','receipt','outline wide'):btn('manual','手動補登','plus','outline wide')}</section>
  <div class="tip">${ic('info')}<p>餐點各付，外送費、服務費與折扣合併分攤。餘數按小數餘額由大到小分配，同額依明細順序。點「連結會員」後，該會員可查帳。若暱稱重複，請先修改點餐人。已收款時會鎖定分攤設定。</p></div></aside></div>`
 }
@@ -2270,10 +2303,12 @@ function myPage(){
 function requestCard(row,mine=false){
  const proposal=!!row.event,e=row.event,kind=proposal?'proposal':'claim'
  const pending=row.state==='pending',self=db.me?.id===row.author
- const label=row.state==='approved'&&!proposal?'已核銷':pending&&!proposal?'待核銷':proposal&&pending?'待承接':proposal&&row.state==='approved'?'已開團':C.stateName[row.state]
+ const cancelled=proposal&&row.state==='approved'&&row.code&&event(row.code)?.cancelled
+ const label=cancelled?'活動已取消':row.state==='approved'&&!proposal?'已核銷':pending&&!proposal?'待核銷':proposal&&pending?'待承接':proposal&&row.state==='approved'?'已開團':C.stateName[row.state]
  const mates=pending&&row.batch?db.claims.filter(c=>c.state==='pending'&&c.batch===row.batch):[]
  const overlap=pending&&proposal?C.conflict({events:db.events},e):null
- return `<article class="panel requestcard"><div class="split"><div class="inline">${ic(proposal?'calendar':'wallet')}<h3>${h(e?.title||row.title)}</h3></div><span class="tag ${pending?'full':row.state==='approved'?'open':''}">${label}</span></div>
+ return `<article class="panel requestcard"><div class="split"><div class="inline">${ic(proposal?'calendar':'wallet')}<h3>${h(e?.title||row.title)}</h3></div><span class="tag ${pending?'full':row.state==='approved'&&!cancelled?'open':''}">${label}</span></div>
+ ${cancelled?'<p class="note">原開團申請已承接，但活動後來已取消。</p>':''}
  <div class="byline">${avatar(row.name,0)}<b>${h(row.name)}</b> <small>${row.sent} 送出</small></div>
  ${proposal?`<p>${C.venue} · ${e.date} · ${C.span(e,' – ')}</p><p>上限 ${e.cap} 人 · ${cash(e.fee)} / 人</p>${e.note?'<p class="note">'+h(e.note)+'</p>':''}`:`<p>${row.date} · ${row.kind}${row.count>1?" · "+row.count+" 人":""} · ${h(row.method)} · <b>${cash(row.amount)}</b></p>${row.memo?'<p class="note">'+h(row.memo)+'</p>':''}`}
  ${mates.length>1?`<div class="split"><small>同批尚待核銷 ${mates.length} 筆 · 合計 ${cash(sumOf(mates))}</small>${db.caps.money&&!mine?btn('approveMany:'+row.batch,'核對同批','','link'):''}</div>`:''}
@@ -2374,12 +2409,15 @@ function detail(code){
  const mine=e.people.find(p=>p.mine),available=!e.closed&&['報名中','已額滿'].includes(status(e)),pendingWait=e.waitlist?.find(p=>p.mine),manage=e.manage
  const form=!db.admin&&!pendingWait&&(mine||available)?`<form id="guest" data-code="${code}" data-mode="${mine?'attend':'join'}" class="formgrid">${whoLabel()}
  ${mine?`<div class="split fullrow"><b>${mine.free||!e.fee?'免收費':mine.paid?'已核銷':mine.waiting?'待核銷':'待付 '+cash(e.fee*C.party(mine))}</b>${!mine.free&&!mine.paid&&e.fee&&!mine.waiting?btn('claim:'+mine.id,'我已付款，申請核銷','wallet','link'):btn('page:5','查看帳單','','link')}</div>`:''}
+ ${mine?.waiting&&status(e)!=='已結束'?'<p class="hint fullrow">目前已申請核銷，暫時不能取消報名或更改人數。若尚未付款或申請有誤，請先到「我的帳單」撤回核銷申請，再回到活動調整；若已付款請先聯絡屋主。</p>':''}
+ ${mine?.paid&&status(e)!=='已結束'?'<p class="hint fullrow">收款已確認，如需取消報名或更改人數，請洽屋主處理。</p>':''}
  ${status(e)==='已結束'?'<p class="fullrow">本次活動已結束。</p>':partyFields(e,mine,!!(mine?.paid||mine?.waiting))+arriveFields(mine)+(mine?'<button class="btn primary fullrow">更新報名資料</button>':joinButtons(e))}</form>
- ${mine&&!mine.paid&&!mine.waiting&&status(e)!=='已結束'?btn('leave:'+code,'取消報名','','link danger wide'):''}`:pendingWait?'':'<p>目前無法報名。</p>'
- const waitInfo=pendingWait?`<div class="note">已加入候補 · 第 ${e.waitPosition} 順位 · 共 ${C.party(pendingWait)} 人 ${btn('leaveWaitlist:'+code,'取消候補','','link danger')}</div>`:''
+ ${mine&&!mine.paid&&!mine.waiting&&status(e)!=='已結束'?btn('leave:'+code,'取消報名','','link danger wide'):''}`:pendingWait?'':e.closed&&status(e)!=='已結束'?'<p>報名已截止，目前不開放報名或新增候補。</p>':status(e)==='已結束'?'<p>本次活動已結束。</p>':'<p>目前無法報名。</p>'
+ const waitInfo=pendingWait?`<div class="note">已加入候補 · 第 ${e.waitPosition} 順位 · 共 ${C.party(pendingWait)} 人${e.closed&&status(e)!=='已結束'?' · 報名已截止，仍可取消候補':''} ${btn('leaveWaitlist:'+code,'取消候補','','link danger')}</div>`:''
  const waitManager=manage?`<div class="split divider"><h3>候補名單</h3><b>${e.waitCount||0} 組</b></div>${(e.waitlist||[]).map((p,i,list)=>{
    const reason=status(e)==='已結束'?'活動已結束':e.closed?'報名已截止':C.seats(e)+C.party(p)>e.cap?'名額不足，須整組核准':''
-   return `<div class="payrow"><div class="pname"><b>${i+1}. ${h(p.name)}</b><small>共 ${C.party(p)} 人${reason?' · '+reason:''}</small></div>${btn('waitUp:'+code+':'+p.id,'↑','','outline small',i===0?'disabled':'')}${btn('waitDown:'+code+':'+p.id,'↓','','outline small',i===list.length-1?'disabled':'')}${btn('waitApprove:'+code+':'+p.id,'核准','','primary small',reason?'disabled':'')}${ib('waitRemove:'+code+':'+p.id,'close','移除候補')}</div>`
+   const schedule=[p.arrival&&'到 '+p.arrival,p.departure&&'離 '+p.departure,p.memo].filter(Boolean).map(h).join(' · ')
+   return `<div class="payrow"><div class="pname"><b>${i+1}. ${h(p.name)}</b><small>共 ${C.party(p)} 人${reason?' · '+reason:''}</small>${schedule?'<small>'+schedule+'</small>':''}</div>${btn('waitUp:'+code+':'+p.id,'↑','','outline small',i===0?'disabled':'')}${btn('waitDown:'+code+':'+p.id,'↓','','outline small',i===list.length-1?'disabled':'')}${btn('waitApprove:'+code+':'+p.id,'核准','','primary small',reason?'disabled':'')}${ib('waitRemove:'+code+':'+p.id,'close','移除候補')}</div>`
  }).join('')||'<p class="hint">目前無候補。</p>'}`:''
  show('活動詳情 <span class="quiet">#'+e.code+'</span>',`<div class="dlhead">${art(e.art)}<div><h2>${h(e.title)}</h2><p>${dateText(e.date)} ${C.span(e,' – ')}</p><p>${C.venue} · ${cash(e.fee)} / 人</p>${badge(e)}</div></div>
  ${e.note?`<p class="note">${h(e.note)}</p>`:''}
@@ -2693,7 +2731,15 @@ async function action(act,el){
  case 'copybill':await copy(C.bill(order(id)));break
  case 'dayChat':pushChat(dailyBill(),'屋主');openChat();break
  case 'deleteOrder':if(confirm('確定刪除這張外送單並重新計算當日分帳嗎？'))await update({type:'deleteOrder',orderId:id});break
- case 'foodPaid':{const r=C.shares(order(id))[+k];await update({type:'foodPaid',orderId:id,name:r.name,on:!r.paid});break}
+ case 'foodPaid':{
+  if(!db.admin)throw Error('只有大師玩家可確認外送收款。')
+  const o=order(id),r=o&&C.shares(o)[+k]
+  if(!r)throw Error('找不到這筆餐費，請重新整理。')
+  const verb=r.paid?'改回未收款':'標記已收款'
+  const diner=dinerIdentity(o,r).name
+  if(confirm(verb+'？\n'+diner+'\n'+o.date+' · '+o.shop+' · 外送費 '+cash(r.amount)+'\n只變更這張訂單的「'+r.name+'」收款狀態，不影響入場費。'))await update({type:'foodPaid',orderId:id,name:r.name,on:!r.paid})
+  break
+ }
  case 'rename':{
  const item=order(id).items[+k]
  show('指定點餐人',`<form id="rename" data-order="${id}" data-index="${k}"><p>${h(item.label)} · ${cash(item.amount)}</p>${field('姓名或暱稱',input('name',item.name,'text','required maxlength="36" autofocus list="members"'))}<datalist id="members">${opts([...new Set(onDay(focus).flatMap(e=>e.people.map(p=>p.name)).filter(Boolean))],'')}</datalist><button class="btn primary wide">儲存並重算</button></form>`);break
@@ -2753,8 +2799,8 @@ async function submit(form,submitter){
 }
 async function guard(fn){
  if(waiting)return
- waiting=true
- try{await fn()}catch(e){problem(e)}finally{waiting=false}
+ waiting=true;syncNetworkStatus()
+ try{await fn()}catch(e){problem(e)}finally{waiting=false;syncNetworkStatus()}
 }
 document.addEventListener('click',ev=>{
  const el=ev.target.closest('[data-act]')
@@ -2888,7 +2934,17 @@ function finishLogin(){
  if(db.me&&initialEvent&&event(initialEvent))detail(initialEvent)
 }
 window.addEventListener('storage',ev=>{if(raw&&!modal&&ev.key==='tableday3:'+mode){restore();render()}})
-setInterval(async()=>{if(!raw&&db&&!waiting&&!modal&&!showSearch&&document.visibilityState==='visible'){try{const current=db,next=await request({type:'load',stamp:current.stamp});if(db===current&&!next.unchanged&&!waiting&&!modal&&JSON.stringify(next)!==JSON.stringify(db)){db=live=next;render()}}catch{}}},15000)
+setInterval(async()=>{
+ if(raw||!db||waiting||modal||showSearch||refreshInFlight||document.visibilityState!=='visible')return
+ const current=db;refreshInFlight=true
+ try{
+   const next=await request({type:'load',stamp:current.stamp})
+   if(db!==current)return
+   setNetworkStale(false)
+   if(!next.unchanged&&!waiting&&!modal&&JSON.stringify(next)!==JSON.stringify(db)){db=live=next;render()}
+ }catch{if(db===current)setNetworkStale(true)}
+ finally{refreshInFlight=false}
+},15000)
 ;(HOSTED?hostedStart():start()).catch(problem)
 </script>
 <!--

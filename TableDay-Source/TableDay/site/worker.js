@@ -186,7 +186,7 @@ async function lineCallback(req,env){
   const returnPage=[3,5].includes(flow?.page)?flow.page:0
   const sorry=text=>back('notice='+encodeURIComponent(text)+(flow?.invite?'&invite='+flow.invite+(flow.event?'&event='+flow.event:''):'')+(returnPage?'&page='+returnPage:''))
   if(!lineLogin(env)||!flow?.state||flow.state!==url.searchParams.get('state'))return sorry('LINE 登入已逾時，請重新登入。')
-  if(url.searchParams.has('error'))return sorry('已取消 LINE 授權，尚未登入。')
+  if(url.searchParams.has('error'))return sorry(flow.bind?'已取消 LINE 授權，尚未連結。可在「我的空間」重試。':'已取消 LINE 授權，尚未登入。')
   try{
     const call=env.lineFetch||fetch,form=(to,fields)=>call(to,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(fields)})
     const granted=await form('https://api.line.me/oauth2/v2.1/token',{grant_type:'authorization_code',code:url.searchParams.get('code')||'',redirect_uri:url.origin+'/api/auth/line/callback',client_id:env.LINE_LOGIN_CHANNEL_ID,client_secret:env.LINE_LOGIN_CHANNEL_SECRET})
@@ -510,7 +510,7 @@ export default {
   async scheduled(_event,env){try{await lineReceiptStore(env).cleanup()}finally{await monthlyBackup(env)}},
   async fetch(req,env){
     const url=new URL(req.url),path=url.pathname
-    env={...env,PDF_ON_WEB:true,WEB_RECEIPT_URL:url.origin+'/#page=3',LINE_TEST_USER_ID:'',isSuspended:user=>suspended(env,user)}
+    env={...env,PDF_ON_WEB:true,WEB_RECEIPT_URL:url.origin+'/#page=3',WEB_HOME_URL:url.origin+'/',WEB_BILLS_URL:url.origin+'/#page=5',LINE_TEST_USER_ID:'',isSuspended:user=>suspended(env,user)}
     if(!path.startsWith('/api/'))return new Response(notFound,{status:404,headers:{'Content-Type':'text/html; charset=utf-8','X-Content-Type-Options':'nosniff'}})
     try{
       if(path==='/api/auth/line/callback'&&req.method==='GET')return await lineCallback(req,env)
