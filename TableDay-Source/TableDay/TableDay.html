@@ -293,6 +293,12 @@ nav{gap:clamp(10px,1.25vw,21px)}
 .tab{font-size:.96rem;gap:6px}
 .tab sup{background:#ffe6a6;min-width:21px;font-size:.82rem;color:#754310;border-radius:18px;padding:2px 5px;line-height:1.25}
 .account span{max-width:96px;text-overflow:ellipsis;overflow:hidden}
+.offline-notice{background:#fff5de;border-bottom:1px solid #ebd7a7;color:#62481a}
+.offline-notice>.wrap{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding-block:9px}
+.offline-notice b{font-size:.95rem;color:#704b06}
+.offline-notice small{display:inline-block;margin-left:9px;color:#765f29;font-size:.83rem}
+.offline-notice p{font-size:.83rem;color:#765f29}
+.offline-link{text-decoration:none}
 .trialbar{background:#eaf3ec;border-bottom:1px solid #dce9de}
 .trialbar>.wrap{min-height:49px;gap:8px}
 .trialbar b{font-size:.86rem;color:#1e6c51}
@@ -477,7 +483,7 @@ nav{gap:clamp(10px,1.25vw,21px)}
 </head>
 <body>
 <div id="root"></div><div id="layer"></div><div id="toast" role="status" aria-live="polite"></div>
-<script type="module">const OFFLINE=true,HOSTED=false;
+<script type="module">const OFFLINE=true,HOSTED=false,APP_VERSION="3.1.0";
 
 let receiptPDF
 function loadReceiptPdf(){
@@ -1703,9 +1709,17 @@ function navPages(){
 function trialSwitch(id='trial'){
   return `<label class="trialSwitch">${avatar('',asFriend?who:1)}<select aria-label="切換模擬 LINE 身分" id="${id}"><option value="-1">大師玩家</option>${personas.map((n,i)=>`<option value="${i}" ${asFriend&&i===who?'selected':''}>${h(n)} · ${C.roles[C.actor(raw,'sim-'+i)?.role]||'一般玩家'}</option>`).join('')}</select></label>`
 }
+// The offline 'live' key is historical; it is a browser-only ledger, not the hosted site.
+const productionURL='https://tableday.xinyi-boardgame.workers.dev/'
+const offlineMode=()=>mode==='demo'?'示範資料':'本機空白帳本'
+const productionLink=style=>`<a class="btn ${style} offline-link" href="${productionURL}" target="_blank" rel="noopener noreferrer">前往正式站 ↗</a>`
+function offlineNotice(){
+ return `<section class="offline-notice" aria-label="本機試用資料"><div class="wrap"><div><b>本機試用資料 · 不會同步</b><small>${offlineMode()} · v${h(APP_VERSION)}</small><p>資料只存在此瀏覽器，開啟正式站不會自動搬移試用資料。</p></div>${productionLink('outline small')}</div></section>`
+}
 function header(){
   const count=C.queue(db).length
   return `<header><div class="bar wrap"><button data-act="page:0" class="brand">${logo}<span><b>揪一桌</b><small>${C.venue}</small></span></button><nav aria-label="主要選單" class="${navPages().length>6?'many':''}">${navPages().map(i=>`<button data-act="page:${i}" class="tab ${page===i?'on':''}" aria-current="${page===i?'page':'false'}">${ic(symbols[i],19)}${i===4&&!db.admin?'開團需求':tabs[i]}${i===4&&count?'<sup>'+count+'</sup>':''}</button>`).join('')}</nav><div class="user">${raw?btn('chat','<span>LINE 私訊</span>','line','linebtn','aria-label="LINE 模擬私訊"'):HOSTED&&db.admin?'<a class="btn outline small adminlink" href="/admin">後台</a>':''}<button data-act="account" class="account" aria-label="我的空間">${avatar('',asFriend?who:1)}<span>${h(db.me?.name||'我的空間')} · ${h(roleName())}</span>${ic('down',16)}</button></div></div></header>
+  ${OFFLINE?offlineNotice():''}
   ${!raw&&db.lineTest?'<section class="trialbar"><div class="wrap split"><b>LINE 單人測試 · 獨立測試帳本</b><span>僅回覆指定帳號的私訊</span></div></section>':''}
   ${raw&&mode==='demo'?`<section class="trialbar"><div class="wrap split"><div class="inline"><b>示範模式</b><span>切換 LINE 身分，試跑報名、送審與核銷</span></div>${trialSwitch()}</div></section>`:''}`
 }
@@ -2067,7 +2081,7 @@ function render(){
    return
  }
  if(!navPages().includes(page))page=0
- root.innerHTML=header()+`<main class="wrap">${[home,schedule,payments,delivery,reviewPage,myPage,wishPage][page]()}</main><footer>揪一桌<span>·</span>${mode==='demo'?'示範模式，資料保存在此瀏覽器':HOSTED?C.venue:OFFLINE?'單機模式，資料保存在此瀏覽器':'連線模式'}<span>·</span>台北時間</footer>`
+ root.innerHTML=header()+`<main class="wrap">${[home,schedule,payments,delivery,reviewPage,myPage,wishPage][page]()}</main><footer>揪一桌<span>·</span>${OFFLINE?'本機試用資料，不會同步':mode==='demo'?'示範模式，資料保存在此瀏覽器':HOSTED?C.venue:'連線模式'}<span>·</span>台北時間</footer>`
 }
 function goto(p,d=day()){
  page=p;focus=d;month=d.slice(0,7);filter='全部';showSearch=false;more=false;q='';close();render();scrollTo(0,0)
@@ -2118,7 +2132,7 @@ function detail(code){
  const waitManager=manage?`<div class="split divider"><h3>候補名單</h3><b>${e.waitCount||0} 組</b></div>${(e.waitlist||[]).map((p,i)=>`<div class="payrow"><div class="pname"><b>${i+1}. ${h(p.name)}</b><small>共 ${C.party(p)} 人</small></div>${btn('waitUp:'+code+':'+p.id,'↑','','outline small')}${btn('waitDown:'+code+':'+p.id,'↓','','outline small')}${btn('waitApprove:'+code+':'+p.id,'核准','','primary small',C.seats(e)+C.party(p)>e.cap?'disabled':'')}${ib('waitRemove:'+code+':'+p.id,'close','移除候補')}</div>`).join('')||'<p class="hint">目前無候補。</p>'}`:''
  show('活動詳情 <span class="quiet">#'+e.code+'</span>',`<div class="dlhead">${art(e.art)}<div><h2>${h(e.title)}</h2><p>${dateText(e.date)} ${C.span(e,' – ')}</p><p>${C.venue} · ${cash(e.fee)} / 人</p>${badge(e)}</div></div>
  ${e.note?`<p class="note">${h(e.note)}</p>`:''}
- ${manage?`<div class="inline tools">${btn('edit:'+code,'編輯','edit','outline small')}${db.admin?btn('share:'+code,'分享活動','share','outline small'):''}${raw&&mode==='demo'?btn('askjoin:'+code,'模擬參加','line','outline small'):''}</div>`:''}
+ ${manage?`<div class="inline tools">${btn('edit:'+code,'編輯','edit','outline small')}${db.admin?btn('share:'+code,OFFLINE?'複製本機活動':'分享活動','share','outline small'):''}${raw&&mode==='demo'?btn('askjoin:'+code,'模擬參加','line','outline small'):''}</div>`:''}
  <div class="split divider"><h3>${manage?'報名名單':mine?'已報名':'參加活動'}</h3><b>${C.seats(e)} / ${e.cap} 人</b></div>
  ${manage?`<form id="addperson" class="addperson" data-code="${code}">${input('name','','text','maxlength="24" required placeholder="輸入朋友的暱稱"')}<button class="btn primary">${ic('plus')}新增</button></form>${db.contacts.length?btn('memberAdd:'+code,'從會員名單加入','users','link'):''}${e.people.map(p=>payRow(e,p,true)).join('')||empty('還沒有人報名','users')}
  <div class="split bottom"><span>已收 ${cash(sums([e]).paid)} / ${cash(sums([e]).due)}</span>${btn('cancelEvent:'+code,'取消活動','','link danger')}</div>`:''}${!db.admin?form+waitInfo:''}${waitManager}`,'detail:'+code)
@@ -2127,11 +2141,12 @@ function account(){
  const me=db.me
  if(HOSTED)return hostedAccount()
  show('我的空間',`${whoLabel()}<p class="hint">${roleName()}${!db.admin&&me?' · 會員編號 '+C.ref(me.id):''}</p>
- <div class="tip">${ic('info')}<p>${mode==='demo'?'示範模式會保留這台裝置的試跑內容，與正式資料分開。':OFFLINE?'目前使用此瀏覽器儲存。多人登入和真實 LINE 需連接伺服器版。':'資料由網站同步儲存。'}</p></div>
+ <div class="tip">${ic('info')}<p>${OFFLINE?'目前為'+offlineMode()+'；資料只存在此瀏覽器，不會同步至其他裝置。開啟正式站不會自動搬移試用資料。'+(mode==='demo'?'本機空白帳本可自行新增資料，切換時會保留各自的內容。':'本機空白帳本會保留你先前輸入的資料，切換不會清空。'):mode==='demo'?'示範模式會保留這台裝置的試跑內容，與正式資料分開。':'資料由網站同步儲存。'}</p></div>
+ ${OFFLINE?productionLink('primary wide'):''}
  ${!db.admin?btn('myrequests','我的申請','list','outline wide')+btn('page:5','我的帳單','wallet','outline wide'):''}
  ${!raw&&me?.kind==='line'?btn('lineLogout','登出會員','','outline wide'):''}
  ${raw&&mode==='demo'?btn('asFriend',asFriend?'返回屋主畫面':'以朋友身分體驗','user','primary wide'):''}
- ${db.admin?btn('page:4','審核中心','list','outline wide')+btn('pane:members','會員等級','users','outline wide')+btn('switch',mode==='demo'?(live?.lineTest?'切換至測試帳本':'切換至正式空間'):'回到示範模式','refresh','outline wide')+
+ ${db.admin?btn('page:4','審核中心','list','outline wide')+btn('pane:members','會員等級','users','outline wide')+btn('switch',mode==='demo'?(OFFLINE?'切換至本機空白帳本':live?.lineTest?'切換至測試帳本':'切換至正式空間'):'回到示範模式','refresh','outline wide')+
  (mode==='demo'?btn('reset','重設示範資料','refresh','outline wide'):!OFFLINE?btn('share','邀請會員','share','outline wide')+btn('rotate','重新產生邀請連結','refresh','outline wide'):'')+
  btn('backup','匯出資料備份','copy','outline wide')+(raw?'<label class="btn outline wide">'+ic('upload')+'還原本機備份<input class="sr" type="file" id="restore" accept=".json"></label>':'')+btn('setup','LINE 串接資料','line','outline wide'):''}`)
 }
@@ -2168,8 +2183,8 @@ function share(code){
     const message=(e?C.info(e)+'\n':'')+'請由指定測試帳號私訊「'+(e?'參加 '+code:'活動')+'」。'+(db.lineEnabled?'\n'+location.origin+'/#invite='+db.invite+(e?'&event='+code:''):'')
     show('單人測試',`<p>只開放給指定測試者，其他朋友暫時無法使用。</p><textarea rows="7" readonly id="sharetext">${h(message)}</textarea>${btn('copytext','複製測試內容','copy','primary wide')}`);return
  }
- const value=(e?C.info(e)+'\n'+(e.note||'')+'\n':'')+(online?location.origin+'/#invite='+db.invite+(e?'&event='+code:'')+(!HOSTED||db.lineChat?'\n\n加入官方帳號後，私訊傳送以下指令\n加入 '+db.invite:''):e?'請私訊助手「參加 '+code+'」，如有同行者可用「參加 '+code+' +2」。':'')
- show('邀請朋友',`<p>${online?'持有邀請連結即可加入。請只交給信任的朋友。':'目前可複製活動內容，並在模擬私訊試跑。'}</p><textarea rows="7" readonly id="sharetext">${h(value)}</textarea>${btn('copytext','複製內容','copy','primary wide')}${e&&raw&&mode==='demo'?btn('askjoin:'+code,'用朋友身分體驗','line','outline wide'):''}`)
+ const value=(e?C.info(e)+'\n'+(e.note||'')+'\n':'')+(online?location.origin+'/#invite='+db.invite+(e?'&event='+code:'')+(!HOSTED||db.lineChat?'\n\n加入官方帳號後，私訊傳送以下指令\n加入 '+db.invite:''):e?(OFFLINE?'請在模擬私訊輸入':'請私訊助手')+'「參加 '+code+'」，如有同行者可用「參加 '+code+' +2」。':'')
+ show(OFFLINE?'複製本機活動':'邀請朋友',`<p>${OFFLINE?'目前僅可複製試用活動內容；這不是正式報名邀請，資料不會同步。':online?'持有邀請連結即可加入。請只交給信任的朋友。':'目前可複製活動內容，並在模擬私訊試跑。'}</p><textarea rows="7" readonly id="sharetext">${h(OFFLINE?'本機試用資料，非正式報名邀請。\n'+value:value)}</textarea>${btn('copytext','複製內容','copy','primary wide')}${e&&raw&&mode==='demo'?btn('askjoin:'+code,'用朋友身分體驗','line','outline wide'):''}`)
 }
 function joinButtons(e){
  const left=e.cap-C.seats(e)
@@ -2347,8 +2362,8 @@ async function action(act,el){
  case 'setup':setup();break
  case 'saveLine':download('TableDay-LINE.txt','\ufeff'+$('#sharetext').dataset.sheet,'text/plain;charset=utf-8');break
  case 'asFriend':switchPerson(asFriend?-1:0);break
- case 'switch':asFriend=false;reviewPane='';dmLast='';mode=mode==='demo'?'live':'demo';storage.put('mode',mode);restore();goto(0);notice(mode==='demo'?'已切換為示範模式':live?.lineTest?'已切換至測試帳本':'已切換至正式空間');break
- case 'reset':if(confirm('重設示範空間的活動、收費和對話？正式空間不受影響。')){
+ case 'switch':asFriend=false;reviewPane='';dmLast='';mode=mode==='demo'?'live':'demo';storage.put('mode',mode);restore();goto(0);notice(mode==='demo'?'已切換為示範模式':OFFLINE?'已切換至本機空白帳本（不會同步）':live?.lineTest?'已切換至測試帳本':'已切換至正式空間');break
+ case 'reset':if(confirm(OFFLINE?'重設示範資料的活動、收費和對話？本機空白帳本及正式站不受影響。':'重設示範空間的活動、收費和對話？正式空間不受影響。')){
   storage.put('demo',C.demo());for(const id of ['local-owner','sim-0','sim-1','sim-2','sim-3'])storage.put('dm-demo-'+id,[])
   reviewPane='';dmLast='';restore();goto(0)
  }break
