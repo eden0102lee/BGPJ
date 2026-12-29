@@ -25,7 +25,17 @@ const input=(name,value='',type='text',extra='')=>`<input type="${type}" name="$
 const opts=(arr,value)=>arr.map(v=>`<option ${v===value?'selected':''} value="${h(v)}">${h(v)}</option>`).join('')
 const empty=(t,icon='calendar',cta='')=>`<div class="empty">${ic(icon,32)}<span>${t}</span>${cta}</div>`
 function notice(text){toast.textContent=text;toast.classList.add('show');clearTimeout(timer);timer=setTimeout(()=>toast.classList.remove('show'),3500)}
-function problem(e){let el=$('#issue');if(el){el.textContent=e.message||e;el.hidden=false;el.scrollIntoView({block:'nearest'})}else notice(e.message||e)}
+let networkStale=false,refreshInFlight=false
+function syncNetworkStatus(){
+ if(!HOSTED)return
+ const el=$('#network-status')
+ if(!el)return
+ const message=[waiting?'處理中，請稍候；請勿重複送出。':'',db&&networkStale?'目前無法更新，畫面可能不是最新資料。網路恢復後會重新讀取。':''].filter(Boolean).join(' ')
+ if(el.textContent!==message)el.textContent=message
+ el.hidden=!message
+}
+function setNetworkStale(value){networkStale=value;syncNetworkStatus()}
+function problem(e){let el=$('#issue');if(el){el.textContent=e.message||e;el.hidden=false;el.scrollIntoView({block:'nearest'});el.focus?.({preventScroll:true})}else notice(e.message||e)}
 async function request(a,pdf=false){
   if(HOSTED)return hostedRequest(a)
   const idToken=lineRequested&&lineSdk?.getIDToken()
@@ -55,7 +65,7 @@ async function update(action){
     storage.put(mode,temp);raw=temp;db=C.view(raw,activeUser(),!asFriend)
   }else{
     const data=await request(action)
-    db=live=data;out=data.result
+    db=live=data;out=data.result;if(HOSTED)setNetworkStale(false)
   }
   render()
   return out
@@ -65,7 +75,7 @@ function show(title,body,key='',className=''){
   modal=key||'dialog';document.body.classList.add('locked')
   const old=$('.modalbody')?.scrollTop||0,oldKey=layer.dataset.key
   layer.dataset.key=modal
-  layer.innerHTML=`<div class="shade"><section role="dialog" aria-modal="true" aria-labelledby="modal-title" class="modal ${className}"><div class="modalhead"><h2 id="modal-title">${title}</h2>${ib('close','close','關閉')}</div><div class="modalbody"><div class="issue" id="issue" hidden></div>${body}</div></section></div>`
+  layer.innerHTML=`<div class="shade"><section role="dialog" aria-modal="true" aria-labelledby="modal-title" class="modal ${className}"><div class="modalhead"><h2 id="modal-title">${title}</h2>${ib('close','close','關閉')}</div><div class="modalbody"><div class="issue" id="issue" role="alert" aria-live="assertive" tabindex="-1" hidden></div>${body}</div></section></div>`
   const auto=layer.querySelector('[autofocus]')||layer.querySelector('button')
   auto?.focus({preventScroll:true})
   if(oldKey===modal)$('.modalbody').scrollTop=old
@@ -935,8 +945,8 @@ async function submit(form,submitter){
 }
 async function guard(fn){
  if(waiting)return
- waiting=true
- try{await fn()}catch(e){problem(e)}finally{waiting=false}
+ waiting=true;syncNetworkStatus()
+ try{await fn()}catch(e){problem(e)}finally{waiting=false;syncNetworkStatus()}
 }
 document.addEventListener('click',ev=>{
  const el=ev.target.closest('[data-act]')
@@ -1070,5 +1080,15 @@ function finishLogin(){
  if(db.me&&initialEvent&&event(initialEvent))detail(initialEvent)
 }
 window.addEventListener('storage',ev=>{if(raw&&!modal&&ev.key==='tableday3:'+mode){restore();render()}})
-setInterval(async()=>{if(!raw&&db&&!waiting&&!modal&&!showSearch&&document.visibilityState==='visible'){try{const current=db,next=await request({type:'load',stamp:current.stamp});if(db===current&&!next.unchanged&&!waiting&&!modal&&JSON.stringify(next)!==JSON.stringify(db)){db=live=next;render()}}catch{}}},15000)
+setInterval(async()=>{
+ if(raw||!db||waiting||modal||showSearch||refreshInFlight||document.visibilityState!=='visible')return
+ const current=db;refreshInFlight=true
+ try{
+   const next=await request({type:'load',stamp:current.stamp})
+   if(db!==current)return
+   setNetworkStale(false)
+   if(!next.unchanged&&!waiting&&!modal&&JSON.stringify(next)!==JSON.stringify(db)){db=live=next;render()}
+ }catch{if(db===current)setNetworkStale(true)}
+ finally{refreshInFlight=false}
+},15000)
 ;(HOSTED?hostedStart():start()).catch(problem)

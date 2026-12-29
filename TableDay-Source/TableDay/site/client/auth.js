@@ -4,7 +4,7 @@ const accountField=(value='',locked=false)=>field('帳號',input('username',valu
 const passwordFields=()=>field('密碼',input('password','','password','required minlength="10" maxlength="128" autocomplete="new-password"')+'<small>至少 10 個字元。</small>')+field('再輸入一次密碼',input('again','','password','required maxlength="128" autocomplete="new-password"'))
 const lineButton=label=>siteStatus.line?'<p class="or"><span>或</span></p>'+btn('lineSignIn',label,'line','outline wide'):''
 function authPage(title,body){
-  db=null;close()
+  db=null;close();setNetworkStale(false)
   root.innerHTML=`<div class="gate"><header class="gatebar"><div class="wrap brand">${logo}<span><b>揪一桌</b><small>${C.venue}</small></span></div></header>
   <main class="wrap gategrid"><section class="gatehero">${scene}<h1>下一桌，<br>等你入座</h1><p>報名桌遊活動、查看自己的帳單，<br>小屋的收支也都在這裡。</p></section>
   <section class="panel gatecard"><h2>${title}</h2><div class="issue" id="issue" role="alert" ${authNotice?'':'hidden'}>${h(authNotice)}</div>${body}</section></main></div>`
@@ -39,7 +39,7 @@ async function hostedRequest(a){
   }
 }
 async function enter(){
-  live=await post('club',{type:'load'})
+  live=await post('club',{type:'load'});setNetworkStale(false)
   // Cleared only once signed in: a visitor who is not still needs the invitation to register.
   invite='';resetToken=''
   const wanted=Number(hash.get('page'))
@@ -49,6 +49,7 @@ async function enter(){
   if(siteNotice){notice(siteNotice);siteNotice=''}
 }
 async function hostedStart(){
+  authPage('正在確認登入狀態…','<p role="status">請稍候，正在讀取網站。若網路中斷，稍後可重新試一次。</p>')
   resetToken=hash.get('reset')||'';siteNotice=hash.get('notice')||''
   // Links carry one-time secrets, so keep them out of the address bar and history.
   if(location.hash)history.replaceState(null,'','/')
@@ -69,7 +70,7 @@ async function hostedStart(){
     }
     invite='';authNotice||='邀請連結已失效，請向屋主索取新的連結。'
   }
-  loginPage()
+  loginPage(!!authNotice)
 }
 function hostedAccount(){
   const me=db.me,a=db.account
@@ -97,7 +98,7 @@ async function exportMonth(){
   download('付款紀錄_'+month+'.csv','\ufeff'+[['日期','類別','項目','姓名','人數','金額','狀態'],...rows.map(r=>[r.date,r.kind,r.title,r.name,r.count,r.amount/100,r.state])].map(r=>r.map(cell).join(',')).join('\r\n'),'text/csv;charset=utf-8')
 }
 async function signOut(){
-  await post('auth/logout')
+  try{await post('auth/logout')}catch{throw Error('尚無法確認已登出，請重新連線後再按登出。共用裝置請勿直接離開。')}
   // Clear the local view before making any optional sign-in metadata request.
   db=live=raw=null
   invite=initialEvent=resetToken=siteNotice=authNotice=''
