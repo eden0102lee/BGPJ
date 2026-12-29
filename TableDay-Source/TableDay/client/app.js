@@ -536,7 +536,7 @@ function render(){
  root.innerHTML=header()+`<main class="wrap">${[home,schedule,payments,delivery,reviewPage,myPage,wishPage][page]()}</main><footer>揪一桌<span>·</span>${OFFLINE?'本機試用資料，不會同步':mode==='demo'?'示範模式，資料保存在此瀏覽器':HOSTED?C.venue:'連線模式'}<span>·</span>台北時間</footer>`
 }
 function goto(p,d=day()){
- page=p;focus=d;month=d.slice(0,7);filter='全部';showSearch=false;more=false;q='';close();render();scrollTo(0,0)
+ page=p;focus=d;month=d.slice(0,7);filter='全部';showSearch=false;more=false;q='';close();render();scrollTo(0,0);if(HOSTED)rememberHostedPage(page)
 }
 // Closing times run to 24:00, which is stored as 00:00 of the next day.
 function timeField(key,label,value='',optional=false,closing=false){
