@@ -194,12 +194,12 @@ site('bad or demo backups change nothing',async()=>{
 })
 const sub='U'+'a'.repeat(32)
 const lineEnv={LINE_LOGIN_CHANNEL_ID:'777',LINE_LOGIN_CHANNEL_SECRET:'login-secret',LINE_CHANNEL_SECRET:'chat-secret',LINE_CHANNEL_ACCESS_TOKEN:'chat-token'}
-function fakeLine(env){
+function fakeLine(env,lineSub=sub){
   const sent=[];let nonce=''
   env.lineFetch=async(url,o)=>{
     if(url.endsWith('/token'))return Response.json({id_token:'t'})
-    if(url.endsWith('/verify'))return Response.json({iss:'https://access.line.me',aud:'777',sub,name:'LINE 小晴',nonce:nonce||o.body.get('nonce'),exp:Date.now()/1000+60})
-    if(url.includes('/profile/'))return Response.json({userId:sub,displayName:'LINE 小晴'})
+    if(url.endsWith('/verify'))return Response.json({iss:'https://access.line.me',aud:'777',sub:lineSub,name:'LINE 小晴',nonce:nonce||o.body.get('nonce'),exp:Date.now()/1000+60})
+    if(url.includes('/profile/'))return Response.json({userId:lineSub,displayName:'LINE 小晴'})
     sent.push(JSON.parse(o.body).messages[0].text);return Response.json({})
   }
   return {sent,forge:v=>nonce=v}
@@ -294,6 +294,13 @@ site('LINE push is opt-in and excludes suspended, absent and fully settled membe
   assert.equal((await owner.admin({type:'load'})).data.system.linePush,false)
   assert.equal((await send()).status,503);assert.equal(calls.length,0)
   env.LINE_PUSH_ENABLED='true'
+  // A usable claim link needs both LINE Login and Messaging API; chat-only credentials must not allow push.
+  for(const field of ['LINE_LOGIN_CHANNEL_ID','LINE_LOGIN_CHANNEL_SECRET','LINE_CHANNEL_SECRET','LINE_CHANNEL_ACCESS_TOKEN']){
+    const configured=env[field];env[field]=''
+    assert.equal((await owner.admin({type:'load'})).data.system.linePush,false)
+    assert.equal((await send()).status,503);assert.equal(calls.length,0)
+    env[field]=configured
+  }
   assert.equal((await owner.admin({type:'load'})).data.system.linePush,true)
   assert.equal((await send('missing')).data.status,'skipped')
   assert.equal((await owner.admin({type:'suspend',id,on:true})).status,200)
@@ -341,6 +348,37 @@ site('changed bills are not retried with an old key; a known permanent rejection
   assert.equal((await send()).data.status,'rejected');assert.notEqual(calls[0].key,calls[1].key)
   await env.DB.prepare('UPDATE line_reminder_deliveries SET attempted=attempted-61000').run()
   assert.equal((await send()).data.status,'skipped');assert.equal(calls.length,2)
+})
+site('reminder limit is stable across a member unlinking and binding a different LINE account',async()=>{
+  const {env,amy,id,send,calls,mock}=await owingLine()
+  assert.equal((await send()).data.status,'accepted')
+  assert.equal((await amy.auth('unlinkLine')).status,200)
+  const newSub='U'+'b'.repeat(32)
+  fakeLine(env,newSub)
+  assert.match(said(await viaLine(amy,{bind:true})),/已連結 LINE/)
+  assert.equal((await amy.club({type:'load'})).data.me.id,id)
+  mock()
+  assert.equal((await send()).data.reason,'24 小時內已提醒')
+  assert.equal(calls.length,1)
+  await env.DB.prepare('UPDATE line_reminder_deliveries SET started=started-86401000,attempted=attempted-86401000').run()
+  assert.equal((await send()).data.status,'accepted')
+  assert.equal(calls.length,2);assert.equal(calls[1].req.to,newSub)
+})
+site('a LINE recipient moved to another member cannot reuse a prior ambiguous retry key even when bill text matches',async()=>{
+  const {env,amy,other,otherId,send,calls,mock}=await owingLine()
+  const food=(await amy.club({type:'load'})).data.bills.find(b=>b.kind==='外送費')
+  assert.equal((await amy.club({type:'claim',ref:food.ref,amount:food.amount,method:'轉帳'})).status,200)
+  mock(()=>{throw Error('simulated ambiguous failure')})
+  assert.equal((await send()).data.status,'retry')
+  assert.match(calls[0].req.messages[0].text,/合計應付 \$100/)
+  assert.equal((await amy.auth('unlinkLine')).status,200)
+  fakeLine(env)
+  assert.match(said(await viaLine(other,{bind:true})),/已連結 LINE/)
+  assert.equal((await other.club({type:'load'})).data.me.id,otherId)
+  await env.DB.prepare('UPDATE line_reminder_deliveries SET attempted=attempted-61000').run()
+  mock()
+  assert.match((await send(otherId)).data.reason,/LINE 綁定已變動/)
+  assert.equal(calls.length,1)
 })
 site('an older deployed schema migrates additively and ledger restore cannot reset the push limit',async()=>{
   const {env,owner,send,calls}=await owingLine()

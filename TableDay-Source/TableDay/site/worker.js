@@ -69,7 +69,7 @@ const visitor=async(req,env)=>'ip:'+(await sha((env.ADMIN_KEY||'')+(req.headers.
 const lineLogin=env=>!!(env.LINE_LOGIN_CHANNEL_ID&&env.LINE_LOGIN_CHANNEL_SECRET)
 const lineChat=env=>!!(env.LINE_CHANNEL_SECRET&&env.LINE_CHANNEL_ACCESS_TOKEN)
 // Explicitly opt in at deployment; configuring login or private replies alone must not enable charges.
-const linePush=env=>lineChat(env)&&env.LINE_PUSH_ENABLED==='true'
+const linePush=env=>lineLogin(env)&&lineChat(env)&&env.LINE_PUSH_ENABLED==='true'
 const sameName=(s,name,except='')=>s.members.some(m=>m.id!==except&&m.name.normalize('NFKC').replace(/\s/g,'').toLowerCase()===name.normalize('NFKC').replace(/\s/g,'').toLowerCase())
 
 async function auth(req,env,action,a){
@@ -333,40 +333,43 @@ function reminderBody(to,rows,origin){
     quickReply:{items:[{type:'action',action:{type:'uri',label:'申請核銷',uri:url}}]}}]})
 }
 async function remindViaLine(req,env,id){
-  if(!linePush(env)||!secure(req))refuse('LINE 主動提醒尚未啟用，請先確認正式 HTTPS 與設定。',503)
+  if(!linePush(env)||!secure(req))refuse('LINE 主動提醒尚未啟用，請先確認正式 HTTPS、LINE 登入與私訊設定。',503)
   if(typeof id!=='string'||!id||id.length>80)refuse('請選擇一位會員。')
   const {s,revision}=await loadState(env),m=D.byId(s,id)
   if(!m||m.kind!=='line'||!/^line:U[a-f0-9]{32}$/i.test(m.user))return {status:'skipped',reason:'尚未連結 LINE'}
   if(await suspended(env,m.user))return {status:'skipped',reason:'會員已停用'}
   const rows=D.bills(s,m).filter(b=>!b.paid&&!b.waiting)
   if(!rows.length)return {status:'skipped',reason:'沒有待付款項'}
-  const body=reminderBody(m.user.slice(5),rows,new URL(req.url).origin),recipient=await sha(m.user),fingerprint=await sha(body)
+  const body=reminderBody(m.user.slice(5),rows,new URL(req.url).origin),recipient=await sha(m.user),memberHash=await sha('member:'+id),fingerprint=await sha(body)
   const now=Date.now(),key=crypto.randomUUID(),lease=crypto.randomUUID()
   // Reserve a retry key *before* any network call. Concurrent requests cannot both acquire a lease.
   // Keep the same fingerprint, recipient, request body and retry key on a retry; never retry old bill details.
+  // Both the stable member digest and recipient digest independently enforce the cooldown across rebindings.
   // The ledger revision check also closes the gap between loading dues and reserving a delivery.
   let reservation
-  const reserve=()=>env.DB.prepare(`INSERT INTO line_reminder_deliveries(recipient,retry_key,fingerprint,started,attempted,status,lease)
-    SELECT ?1,?2,?3,?4,?4,'sending',?5
+  const reserve=()=>env.DB.prepare(`INSERT INTO line_reminder_deliveries(recipient,member_hash,retry_key,fingerprint,started,attempted,status,lease)
+    SELECT ?1,?12,?2,?3,?4,?4,'sending',?5
     WHERE EXISTS(SELECT 1 FROM ledger WHERE id=1 AND revision=?6)
       AND EXISTS(SELECT 1 FROM members WHERE id=?7 AND user=?8)
       AND NOT EXISTS(SELECT 1 FROM accounts WHERE member_id=?7 AND status='suspended')
+      AND NOT EXISTS(SELECT 1 FROM line_reminder_deliveries WHERE member_hash=?12 AND recipient<>?1 AND attempted>?9)
     ON CONFLICT(recipient) DO UPDATE SET
       retry_key=CASE WHEN attempted<=?9 THEN excluded.retry_key ELSE retry_key END,
+      member_hash=excluded.member_hash,
       fingerprint=excluded.fingerprint,
       started=CASE WHEN attempted<=?9 THEN excluded.started ELSE started END,
       attempted=excluded.attempted,status='sending',lease=excluded.lease
-    WHERE attempted<=?9 OR (fingerprint=excluded.fingerprint AND status IN ('retry','sending') AND attempted<=?10 AND started>?11)
-    RETURNING retry_key`).bind(recipient,key,fingerprint,now,lease,revision,id,m.user,now-DAY,now-MINUTE,now-DAY+5*MINUTE).first()
+    WHERE attempted<=?9 OR (member_hash=excluded.member_hash AND fingerprint=excluded.fingerprint AND status IN ('retry','sending') AND attempted<=?10 AND started>?11)
+    RETURNING retry_key`).bind(recipient,key,fingerprint,now,lease,revision,id,m.user,now-DAY,now-MINUTE,now-DAY+5*MINUTE,memberHash).first()
   try{reservation=await reserve()}catch(e){
     // Existing deployments need only this additive migration, not a destructive schema reset.
     if(!/no such table/i.test(e.message))throw e
-    await env.DB.prepare(SCHEMA.find(q=>q.startsWith('CREATE TABLE IF NOT EXISTS line_reminder_deliveries('))).run()
+    await env.DB.batch(SCHEMA.filter(q=>q.startsWith('CREATE TABLE IF NOT EXISTS line_reminder_deliveries(')||q.startsWith('CREATE INDEX IF NOT EXISTS line_reminder_member ON ')).map(q=>env.DB.prepare(q)))
     reservation=await reserve()
   }
   if(!reservation){
-    const old=await env.DB.prepare('SELECT status,fingerprint,started,attempted FROM line_reminder_deliveries WHERE recipient=?').bind(recipient).first()
-    const reason=old?.status==='accepted'&&old.attempted>now-DAY?'24 小時內已提醒':old?.fingerprint!==fingerprint&&old?.attempted>now-DAY?'帳款已變動，為避免重複請改用網頁提醒':old?.status==='rejected'&&old.attempted>now-DAY?'上次推播遭拒，請檢查 LINE 設定或額度':old?.attempted>now-MINUTE?'處理中或冷卻時間內，請稍候再試':'帳款已變動或重試期限已到，請重新整理'
+    const old=await env.DB.prepare('SELECT recipient,member_hash,status,fingerprint,started,attempted FROM line_reminder_deliveries WHERE recipient=? OR member_hash=? ORDER BY attempted DESC LIMIT 1').bind(recipient,memberHash).first()
+    const reason=old?.status==='accepted'&&old.attempted>now-DAY?'24 小時內已提醒':(old?.recipient!==recipient||old?.member_hash!==memberHash)&&old?.attempted>now-DAY?'LINE 綁定已變動，為避免重複請改用網頁提醒':old?.fingerprint!==fingerprint&&old?.attempted>now-DAY?'帳款已變動，為避免重複請改用網頁提醒':old?.status==='rejected'&&old.attempted>now-DAY?'上次推播遭拒，請檢查 LINE 設定或額度':old?.attempted>now-MINUTE?'處理中或冷卻時間內，請稍候再試':'帳款已變動或重試期限已到，請重新整理'
     return {status:'skipped',reason}
   }
   // Network errors and server failures are ambiguous. Only official accepted responses are marked accepted.

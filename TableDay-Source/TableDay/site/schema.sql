@@ -55,5 +55,6 @@ CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY AUTOINCREMENT,at INTEGER
 CREATE INDEX IF NOT EXISTS audit_at ON audit(at);
 
 -- LINE push deduplication is operational, separate from ledger backups/restores. Only digests, UUIDs and timestamps are stored.
-CREATE TABLE IF NOT EXISTS line_reminder_deliveries(recipient TEXT PRIMARY KEY,retry_key TEXT NOT NULL,fingerprint TEXT NOT NULL,
+CREATE TABLE IF NOT EXISTS line_reminder_deliveries(recipient TEXT PRIMARY KEY,member_hash TEXT NOT NULL,retry_key TEXT NOT NULL,fingerprint TEXT NOT NULL,
   started INTEGER NOT NULL,attempted INTEGER NOT NULL,status TEXT NOT NULL CHECK(status IN ('sending','retry','accepted','rejected')),lease TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS line_reminder_member ON line_reminder_deliveries(member_hash,attempted);
