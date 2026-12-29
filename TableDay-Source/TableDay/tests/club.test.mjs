@@ -667,6 +667,104 @@ function owing(){
  return {s,run,own,orderId,mine,host,ids:s.members.map(m=>m.id),bill:n=>mine().bills.find(b=>b.amount===n)}
 }
 const pick=b=>({ref:b.ref,amount:b.amount})
+test('the website always shows the member own combined unpaid balance, before a manual reminder',async()=>{
+ const {s,run,own,mine,ids,bill}=owing()
+ const html=fs.readFileSync('dist/tableday.html','utf8'),content=html.match(/<script type="module">([\s\S]*?)<\/script>/)[1]
+ const nodes=new Map(),values=new Map()
+ const querySelector=k=>{if(!nodes.has(k))nodes.set(k,{value:'',innerHTML:'',classList:{add(){},remove(){}},dataset:{},focus(){},querySelector,scrollIntoView(){}});return nodes.get(k)}
+ const storage={getItem:k=>values.get(k)??null,setItem:(k,v)=>values.set(k,v)}
+ const ctx=vm.createContext({console,URL,URLSearchParams,TextDecoder,TextEncoder,location:{hash:''},crypto:webcrypto,window:{addEventListener(){}},document:{querySelector,addEventListener(){},body:querySelector('body')},localStorage:storage,sessionStorage:storage,structuredClone,scrollTo(){},clearTimeout(){},setTimeout(){},setInterval(){}})
+ vm.runInContext(content,ctx)
+ const exec=code=>vm.runInContext(code,ctx),updatePage=(i=0,p=0)=>{
+   exec('raw='+JSON.stringify(s)+';asFriend=true;who='+i+';db=C.view(raw,activeUser(),false);goto('+p+')')
+   return exec('reminderBanner()')
+ }
+ assert.equal(mine().reminder,null)
+ assert.match(updatePage(),/你有 3 筆款項待付/)
+ assert.match(querySelector('#root').innerHTML,/\$445/)
+ assert.match(querySelector('#root').innerHTML,/便當店/)
+ assert.match(updatePage(1),/你有 1 筆款項待付/)
+ assert.doesNotMatch(updatePage(1),/便當店|\$445/)
+ const pending=run({type:'claim',...pick(bill(20000)),method:'轉帳'})
+ own({type:'remind',members:[ids[0]]})
+ assert.match(updatePage(),/你有 2 筆款項待付/)
+ assert.match(updatePage(),/\$245/)
+ assert.match(updatePage(),/最近屋主提醒/)
+ // A withdrawn claim becomes due again even if it wasn't included in the last manual reminder.
+ run({type:'review',kind:'claim',id:pending,decision:'withdrawn'})
+ assert.match(updatePage(0,5),/你有 3 筆款項待付/)
+ assert.match(querySelector('#root').innerHTML,/data-act="claimMany"/)
+ await exec("action('claimMany')")
+ assert.equal((querySelector('#layer').innerHTML.match(/data-pick value=/g)||[]).length,3)
+ assert.match(querySelector('#layer').innerHTML,/\$445/)
+ run({type:'claimMany',items:mine().bills.map(pick),method:'現金'})
+ assert.equal(updatePage(),'')
+ own({type:'approveClaims',ids:s.claims.filter(c=>c.state==='pending').map(c=>c.id)})
+ assert.equal(updatePage(0,5),'')
+})
+test('legacy diner references isolate members and preserve paid records and amounts',()=>{
+ const s=c.seedProfiles(c.fresh()),run=(a,i=0)=>c.apply(s,a,'sim-'+i,false),own=a=>c.apply(s,a)
+ const names=['甲','乙','丙'],amounts=[12300,45600,78900],orderId=own({type:'manual',order:{date:c.day(),shop:'舊版測試餐廳',fees:[],items:names.map((name,i)=>({name,label:'餐',qty:1,amount:amounts[i]}))}})
+ const o=s.orders[0],mine=i=>c.bills(s,s.members[i])
+ names.forEach((name,i)=>own({type:'linkFood',orderId,name,member:s.members[i].id}))
+ const pending=run({type:'claim',...pick(mine(0)[0]),method:'現金'},0),approved=run({type:'claim',...pick(mine(2)[0]),method:'現金'},2)
+ own({type:'approveClaims',ids:[approved]})
+ own({type:'remind',members:[s.members[1].id]})
+ // Earlier ledger format used the same order reference for every linked diner.
+ for(const l of o.links)delete l.id
+ for(const claim of s.claims)claim.ref=orderId
+ s.reminders[0].refs=[orderId]
+ const original=structuredClone(s)
+ const paidHistory=structuredClone(s.claims.find(x=>x.id===approved))
+ c.upgrade(s);c.upgrade(original)
+ assert.deepEqual(s.orders,original.orders,'generated references remain stable on separate read-only loads')
+ assert.ok(o.links[0].id&&o.links[1].id&&o.links[0].id!==o.links[1].id)
+ assert.equal(o.links[2].id,undefined,'do not change paid links')
+ assert.equal(s.claims.find(x=>x.id===pending).ref,o.links[0].id)
+ assert.deepEqual(s.claims.find(x=>x.id===approved),paidHistory,'do not rewrite approved claims')
+ assert.equal(mine(0)[0].waiting,true);assert.equal(mine(1)[0].waiting,false);assert.equal(mine(2)[0].paid,true)
+ assert.deepEqual(c.dues(s).map(d=>[d.id,d.total]),[[s.members[1].id,amounts[1]]])
+ assert.deepEqual(c.paymentRecords(s).map(r=>[r.name,r.amount,r.state]),[['甲',12300,'待核銷'],['乙',45600,'未收費'],['丙',78900,'已收費']])
+ assert.deepEqual(s.reminders[0].refs,[o.links[1].id])
+ own({type:'approveClaims',ids:[pending]})
+ const second=run({type:'claim',...pick(mine(1)[0]),method:'現金'},1)
+ own({type:'approveClaims',ids:[second]})
+ assert.deepEqual(o.paid,['丙','甲','乙'])
+ assert.equal(c.monthReport(s,c.day().slice(0,7)).paid,0,'food does not enter venue revenue')
+})
+test('ambiguous old pending diner claims require manual review without rewriting history',()=>{
+ const s=c.seedProfiles(c.fresh()),run=a=>c.apply(s,a,'sim-0',false),own=a=>c.apply(s,a),member=s.members[0]
+ const orderId=own({type:'manual',order:{date:c.day(),shop:'舊版測試',items:[{name:'甲',label:'餐',qty:1,amount:10000},{name:'乙',label:'餐',qty:1,amount:10000}],fees:[]}}),o=s.orders[0]
+ for(const name of ['甲','乙'])own({type:'linkFood',orderId,name,member:member.id})
+ const pending=run({type:'claim',...pick(c.bills(s,member)[0]),method:'現金'})
+ for(const l of o.links)delete l.id
+ const req=s.claims.find(x=>x.id===pending);req.ref=orderId;delete req.title
+ const before=structuredClone(s)
+ const v=c.view(s,'sim-0',false)
+ assert.deepEqual(s.orders,before.orders);assert.deepEqual(s.claims,before.claims)
+ assert.ok(v.bills.every(r=>r.needsReview&&r.waiting))
+ assert.deepEqual(c.dues(s),[],'never chase an ambiguous balance')
+ assert.deepEqual(c.paymentRecords(s).map(r=>r.state),['待人工核對','待人工核對'])
+ assert.throws(()=>own({type:'approveClaims',ids:[pending]}),/人工核對/)
+ assert.throws(()=>run({type:'claim',ref:orderId,method:'現金'}),/人工核對/)
+ assert.deepEqual(o.paid,[]);assert.equal(req.state,'pending')
+ // Once the owner explicitly returns the ambiguous claim, future claims can be
+ // made against stable references; the returned old request is not reassigned.
+ own({type:'review',kind:'claim',id:pending,decision:'rejected',reason:'請重新確認'})
+ c.upgrade(s)
+ assert.equal(req.ref,orderId)
+ assert.equal(new Set(c.bills(s,member).map(r=>r.ref)).size,2)
+ assert.ok(c.bills(s,member).every(r=>!r.waiting))
+})
+test('one unambiguous legacy link keeps its original reference and reports pending settlement',()=>{
+ const {s,own,run,orderId,bill}=owing(),o=s.orders[0],row=bill(14500)
+ delete o.links[0].id
+ const pending=run({type:'claim',ref:orderId,amount:row.amount,method:'現金'})
+ assert.equal(c.paymentRecords(s).find(r=>r.name==='晴').state,'待核銷')
+ assert.equal(o.links[0].id,undefined)
+ own({type:'approveClaims',ids:[pending]})
+ assert.equal(c.paymentRecords(s).find(r=>r.name==='晴').state,'已收費')
+})
 test('manual reminders list only unpaid bills, split out pending claims and stop once settled',()=>{
  const {s,run,own,mine,host,ids,bill}=owing(),due=()=>host().dues.find(d=>d.id===ids[0])
  assert.equal(due().total,44500);assert.equal(due().rows.length,3);assert.equal(due().reminded,'')

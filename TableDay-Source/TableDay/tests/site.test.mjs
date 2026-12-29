@@ -131,6 +131,38 @@ site('claims, approval and list order survive storage',async()=>{
   assert.equal(log[0].action,'確認收款');assert.equal(log[0].target,'2 筆 · $200')
   assert.equal((await owner.admin({type:'audit',q:'小晴'})).data.rows.every(r=>r.name==='小晴'),true)
 })
+site('legacy diner ids are stable across read-only site loads and settle only their own member',async()=>{
+  const {env,owner,join,visitor}=await open(),amy=await join('甲','amy'),ben=await join('乙','ben',3)
+  const members=(await owner.club({type:'load'})).data.members
+  const order={date:C.day(),shop:'舊帳測試',fees:[],items:[{name:'甲',label:'餐',qty:1,amount:11000},{name:'乙',label:'餐',qty:1,amount:22000}]}
+  const saved=await owner.club({type:'manual',order})
+  assert.equal(saved.status,200)
+  const orderId=saved.data.result
+  for(const name of ['甲','乙'])assert.equal((await owner.club({type:'linkFood',orderId,name,member:members.find(m=>m.name===name).id})).status,200)
+  const first=(await amy.club({type:'load'})).data.bills[0]
+  const claim=(await amy.club({type:'claim',ref:first.ref,amount:first.amount,method:'轉帳'})).data.result
+  // Simulate an older database; separate read-only requests do not persist upgrades.
+  const stored=JSON.parse((await env.DB.prepare('SELECT data FROM orders WHERE id=?').bind(orderId).first()).data)
+  for(const link of stored.links)delete link.id
+  await env.DB.prepare('UPDATE orders SET data=? WHERE id=?').bind(JSON.stringify(stored),orderId).run()
+  const oldClaim=JSON.parse((await env.DB.prepare('SELECT data FROM claims WHERE id=?').bind(claim).first()).data)
+  oldClaim.ref=orderId
+  await env.DB.prepare('UPDATE claims SET data=? WHERE id=?').bind(JSON.stringify(oldClaim),claim).run()
+  const a=(await amy.club({type:'load'})).data.bills[0],b=(await ben.club({type:'load'})).data.bills[0]
+  assert.ok(a.waiting&&!b.waiting);assert.notEqual(a.ref,b.ref)
+  const phone=visitor()
+  assert.equal((await phone.auth('login',{username:'ben',proof:proof(3)})).status,200)
+  assert.equal((await phone.club({type:'load'})).data.bills[0].ref,b.ref)
+  assert.equal((await owner.club({type:'approveClaims',ids:[claim]})).status,200)
+  // The original reference from the read-only load remains valid after a transaction.
+  const second=await phone.club({type:'claim',ref:b.ref,amount:b.amount,method:'現金'})
+  assert.equal(second.status,200)
+  assert.equal((await owner.club({type:'approveClaims',ids:[second.data.result]})).status,200)
+  assert.deepEqual((await owner.club({type:'load'})).data.dues,[])
+  const backup=(await owner.admin({type:'backup'})).data
+  assert.deepEqual(backup.state.orders[0].paid,['甲','乙'])
+  assert.ok(backup.state.claims.every(c=>c.state==='approved'))
+})
 site('login links are single use, activate existing members and sign out old devices',async()=>{
   const {visitor,owner}=await open()
   const {id,url}=(await owner.admin({type:'addMember',name:'阿凱'})).data,token=url.split('#reset=')[1],v=visitor()
