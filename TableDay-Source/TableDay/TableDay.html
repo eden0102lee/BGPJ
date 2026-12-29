@@ -490,6 +490,16 @@ nav{gap:clamp(10px,1.25vw,21px)}
 .reportCompareTable thead th{font-size:.83rem;color:var(--muted);font-weight:500}
 .reportCompareTable tbody th{font-weight:600}
 @media(max-width:540px){.reportCompareTable th,.reportCompareTable td{font-size:.86rem;padding:9px 2px}.reportCompareHead .inline{width:100%}.reportCompareHead .field{flex:1;min-width:105px}}
+
+/* Manual review keeps the two purposes visible without changing the ledger. */
+.manualReviewSummary{margin:0 0 18px}
+.reviewMoneyTotals,.pickPurposeTotals{display:flex;flex-wrap:wrap;gap:10px 18px;margin:12px 0}
+.reviewMoneyTotals>div{flex:1 1 160px;display:grid;gap:4px;padding:10px 12px;border:1px solid var(--line);border-radius:10px}
+.reviewMoneyFilters{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+.pickSummary>p{margin:0}
+.pickPurposeTotals span{display:flex;flex-wrap:wrap;gap:4px;font-size:.91rem}
+.pickPurposeTotals span[hidden]{display:none}
+@media(max-width:540px){.manualReviewSummary>.split{flex-wrap:wrap;gap:9px}.reviewMoneyTotals{gap:8px}.reviewMoneyTotals>div{flex-basis:125px;padding:9px}.pickPurposeTotals{gap:8px 12px}}
 </style>
 <!--SCRIPT-->
 </head>
@@ -2114,30 +2124,59 @@ function reminderBanner(){
  ${rows.map(x=>`<div class="lineitem"><span>${h(x.title)}<small>${billLine(x)}</small></span><span>${cash(x.amount)}</span></div>`).join('')}
  <div class="split"><small>${r?'最近屋主提醒：'+h(r.sent):'入場費與已連結外送費'}</small>${btn('claimMany','我已付款，申請核銷','check','primary small')}</div></section>`
 }
-const pickRow=(value,amount,title,detail,on)=>`<label class="check pick"><input type="checkbox" name="pick" data-pick value="${h(value)}" data-amount="${amount}" ${on?'checked':''}><span><b>${title}</b><small>${detail}</small></span><strong>${cash(amount)}</strong></label>`
-const pickTotal=rows=>`<p class="split note"><span>已選 <b data-picked>${rows.length}</b> 筆</span><strong class="moneybig" data-pickedtotal>${cash(sumOf(rows))}</strong></p>`
+// Entry fees and food pass-through are separate when the owner checks actual receipts.
+const reviewKinds=[['all','全部'],['entry','入場費'],['food','外送費'],['other','未分類']]
+const purposeOf=kind=>kind==='入場費'?'entry':kind==='外送費'?'food':'other'
+const scopeOf=(rows,scope)=>scope==='all'?rows:rows.filter(r=>purposeOf(r.kind)===scope)
+const purposeTotals=rows=>Object.fromEntries(reviewKinds.slice(1).map(([key])=>{
+ const list=rows.filter(r=>(r.purpose||purposeOf(r.kind))===key)
+ return [key,{count:list.length,total:sumOf(list)}]
+}))
+const purposeText=row=>row.count+' 筆 · '+cash(row.total)
+let reviewMoneyScope='all'
+const pickRow=(value,amount,title,detail,on,kind)=>`<label class="check pick"><input type="checkbox" name="pick" data-pick value="${h(value)}" data-amount="${amount}" data-purpose="${purposeOf(kind)}" ${on?'checked':''}><span><b>${title}</b><small>${detail}</small></span><strong>${cash(amount)}</strong></label>`
+function pickTotal(rows){
+ const totals=purposeTotals(rows)
+ return `<div class="note pickSummary"><p class="split"><span>已選 <b data-picked>${rows.length}</b> 筆</span><strong class="moneybig" data-pickedtotal>${cash(sumOf(rows))}</strong></p><div class="pickPurposeTotals">
+ ${reviewKinds.slice(1).map(([key,label])=>`<span data-pick-wrap="${key}" ${key==='other'&&!totals[key].count?'hidden':''}>${label} <b data-pick-purpose="${key}">${purposeText(totals[key])}</b></span>`).join('')}</div><p class="danger" data-pick-warning hidden>同一筆款項重複選取，請先取消重複項目。</p></div>`
+}
 const picked=form=>[...form.querySelectorAll('[data-pick]')].filter(el=>el.checked)
+const distinctPicks=rows=>new Set(rows.map(el=>el.value)).size===rows.length
+function checkedPicks(form){
+ const rows=picked(form)
+ if(!rows.length)throw Error('請先勾選要核對的款項。')
+ if(!distinctPicks(rows))throw Error('同一筆款項不能重複選擇。')
+ return rows
+}
 function syncPicks(form){
- const on=picked(form)
+ const on=picked(form),rows=on.map(el=>({amount:Number(el.dataset.amount),purpose:el.dataset.purpose})),totals=purposeTotals(rows),unique=distinctPicks(on)
  form.querySelector('[data-picked]').textContent=on.length
- form.querySelector('[data-pickedtotal]').textContent=cash(on.reduce((n,el)=>n+Number(el.dataset.amount),0))
- form.querySelector('button.primary').disabled=!on.length
+ form.querySelector('[data-pickedtotal]').textContent=cash(sumOf(rows))
+ for(const [key] of reviewKinds.slice(1)){
+  form.querySelector('[data-pick-purpose="'+key+'"]').textContent=purposeText(totals[key])
+  if(key==='other')form.querySelector('[data-pick-wrap="'+key+'"]').hidden=!totals[key].count
+ }
+ form.querySelector('[data-pick-warning]').hidden=unique
+ form.querySelector('button.primary').disabled=!on.length||!unique
 }
 const payFields=()=>`${field('已使用的付款方式','<select name="method" required><option value="">請選擇</option>'+opts(C.payMethods,db.usualMethod)+'</select>'+(db.usualMethod?'<small>已帶入你常用的付款方式，若這次不同請更改。</small>':''),'fullrow')}
  ${field('付款備註（選填）','<textarea rows="3" name="memo" maxlength="150" placeholder="例如：轉帳末五碼、交給誰或付款時間。請勿填寫完整卡號。"></textarea>','fullrow')}`
 function claimManyForm(source){
  const rows=source==='reminder'?db.reminder?.rows||[]:db.bills.filter(b=>!b.paid&&!b.waiting)
  if(!rows.length)throw Error('目前沒有待付款項。')
- show('一次核銷多筆',`<form id="claimManyForm" class="formgrid"><p class="hint fullrow">只勾選你已付款的項目。</p><div class="fullrow">${rows.map(r=>pickRow(r.ref,r.amount,h(r.title),billLine(r),true)).join('')}${pickTotal(rows)}</div>
+ show('一次核銷多筆',`<form id="claimManyForm" class="formgrid"><p class="hint fullrow">只勾選你已付款的項目。</p><div class="fullrow">${rows.map(r=>pickRow(r.ref,r.amount,h(r.title),billLine(r),true,r.kind)).join('')}${pickTotal(rows)}</div>
  ${payFields()}
  <p class="hint fullrow">大師玩家確認後才會標記為已收款。</p><button class="btn primary fullrow">送出核銷申請</button></form>`)
 }
-// A batch opens preselected. Otherwise nothing is ticked, so each payment is checked on purpose.
+// Every owner approval starts unchecked, including claims originally submitted in one batch.
 function approveManyForm(batch=''){
- const rows=db.claims.filter(c=>c.state==='pending'&&(!batch||c.batch===batch))
+ if(!db.caps.money)throw Error('只有大師玩家可以確認收款。')
+ const pending=db.claims.filter(c=>c.state==='pending'&&(!batch||c.batch===batch))
+ const rows=batch?pending:scopeOf(pending,reviewMoneyScope)
  if(!rows.length)throw Error('這些申請已處理。')
- show('批次確認收款',`<form id="approveManyForm"><p class="hint">請先核對實際收到的款項，只勾選已收到的項目。</p>${rows.map(r=>pickRow(r.id,r.amount,h(r.name)+' · '+h(r.title),billLine(r)+' · '+h(r.method)+(r.memo?' · '+h(r.memo):''),!!batch)).join('')}${pickTotal(batch?rows:[])}
- <button class="btn primary wide" ${batch?'':'disabled'}>已確認收款，完成核銷</button></form>`)
+ const scopeLabel=batch?'同批尚待核銷':(reviewKinds.find(([key])=>key===reviewMoneyScope)?.[1]||'全部')
+ show('批次確認收款',`<form id="approveManyForm"><p class="hint">${scopeLabel} ${rows.length} 筆。請先查驗實際收到的款項，再逐筆勾選；同批申請不代表每筆均已收款。</p>${rows.map(r=>pickRow(r.id,r.amount,h(r.name)+' · '+h(r.title),billLine(r)+' · '+h(r.method)+(r.memo?' · '+h(r.memo):''),false,r.kind)).join('')}${pickTotal([])}
+ <button class="btn primary wide" disabled>已確認收款，完成核銷</button></form>`)
 }
 // Rows from the top of the tree down. More votes always hang higher, ties keep the older wish first.
 const boughs=[[1,118],[2,200],[3,286],[4,372],[5,474]]
@@ -2237,7 +2276,7 @@ function requestCard(row,mine=false){
  return `<article class="panel requestcard"><div class="split"><div class="inline">${ic(proposal?'calendar':'wallet')}<h3>${h(e?.title||row.title)}</h3></div><span class="tag ${pending?'full':row.state==='approved'?'open':''}">${label}</span></div>
  <div class="byline">${avatar(row.name,0)}<b>${h(row.name)}</b> <small>${row.sent} 送出</small></div>
  ${proposal?`<p>${C.venue} · ${e.date} · ${C.span(e,' – ')}</p><p>上限 ${e.cap} 人 · ${cash(e.fee)} / 人</p>${e.note?'<p class="note">'+h(e.note)+'</p>':''}`:`<p>${row.date} · ${row.kind}${row.count>1?" · "+row.count+" 人":""} · ${h(row.method)} · <b>${cash(row.amount)}</b></p>${row.memo?'<p class="note">'+h(row.memo)+'</p>':''}`}
- ${mates.length>1?`<div class="split"><small>同批送出 ${mates.length} 筆 · 合計 ${cash(sumOf(mates))}</small>${db.caps.money&&!mine?btn('approveMany:'+row.batch,'核對整批','','link'):''}</div>`:''}
+ ${mates.length>1?`<div class="split"><small>同批尚待核銷 ${mates.length} 筆 · 合計 ${cash(sumOf(mates))}</small>${db.caps.money&&!mine?btn('approveMany:'+row.batch,'核對同批','','link'):''}</div>`:''}
  ${overlap?'<p class="danger">時段與 #'+overlap.code+' 重疊，需重新選擇時間。</p>':''}
  ${pending?`<div class="reviewactions inline">${self?btn('withdraw:'+kind+':'+row.id,'撤回申請','','outline small'):proposal&&db.caps.requests?(db.admin?btn('reject:'+kind+':'+row.id,'退回','','outline small'):'')+btn('acceptRequest:'+row.id,'承接開團','check','primary small',overlap?'disabled':''):db.caps.money?btn('reject:'+kind+':'+row.id,'退回','','outline small')+btn('approve:'+kind+':'+row.id,'確認收款','check','primary small'):''}</div>`:
  `<div class="decision"><small>${h(row.reviewer)} · ${row.decided}</small>${row.reason?'<p>'+(row.state==='rejected'?'退回原因':'處理說明')+' · '+h(row.reason)+'</p>':''}
@@ -2253,10 +2292,16 @@ function reviewPage(){
  const options=[...(db.caps.requests?[['events','開團需求',e.length]]:[]),...(db.caps.money?[['money','付款核銷',f.length]]:[]),...(db.admin?[['members','會員等級',db.members.length]]:[]),['log','處理紀錄',0]]
  if(!options.some(([id])=>id===reviewPane))reviewPane=e.length?'events':f.length?'money':options[0][0]
  const past=[...(db.caps.requests?db.proposals:[]),...(db.caps.money?db.claims:[])].filter(x=>x.state!=='pending').sort((a,b)=>b.decided.localeCompare(a.decided))
- const body=reviewPane==='events'?e:reviewPane==='money'?f:past
+ const totals=purposeTotals(f),scopes=reviewKinds.filter(([key])=>key!=='other'||totals.other.count)
+ if(!scopes.some(([key])=>key===reviewMoneyScope))reviewMoneyScope='all'
+ const shown=scopeOf(f,reviewMoneyScope),body=reviewPane==='events'?e:reviewPane==='money'?shown:past
+ const moneyToolbar=`<section class="panel manualReviewSummary"><div class="split"><h3>待核銷款項</h3><b>${f.length} 筆 · ${cash(sumOf(f))}</b></div>
+ <p class="hint">付款狀態以你實際查驗的收款為準；入場費與外送代收分開核對。</p><div class="reviewMoneyTotals">${scopes.slice(1).map(([key,label])=>`<div><small>${label}</small><b>${purposeText(totals[key])}</b></div>`).join('')}</div>
+ <div class="reviewMoneyFilters" role="group" aria-label="付款類別">${scopes.map(([key,label])=>btn('moneyFilter:'+key,label+(key==='all'?' '+f.length:' '+totals[key].count),'',reviewMoneyScope===key?'primary small':'outline small','aria-pressed="'+(reviewMoneyScope===key)+'"')).join('')}</div>
+ <div class="split"><span>目前顯示 ${shown.length} 筆 · ${cash(sumOf(shown))}</span>${shown.length>1?btn('approveMany','核對目前類別款項','check','outline small'):''}</div></section>`
  return head(db.admin?'審核中心':'開團需求',roleName()+' · '+(open.length?'有 '+open.length+' 筆申請等你確認。':'目前沒有待處理的申請。'),db.admin?btn('share','邀請朋友','share','outline'):btn('myrequests','我的申請','list','outline'))+
  `<div class="reviewtabs">${options.map(([id,title,n])=>btn('pane:'+id,title+(n?' <small>'+n+'</small>':''),'',reviewPane===id?'active':'')).join('')}</div>`+
- (reviewPane==='members'?members():`${reviewPane==='money'&&f.length>1?'<p class="batchbar">'+btn('approveMany','批次確認收款','check','outline')+'</p>':''}<div class="paymentgrid">${body.map(r=>requestCard(r)).join('')||empty(reviewPane==='log'?'尚無審核紀錄。':'目前沒有需要處理的申請。','check')}</div>`)
+ (reviewPane==='members'?members():`${reviewPane==='money'?moneyToolbar:''}<div class="paymentgrid">${body.map(r=>requestCard(r)).join('')||empty(reviewPane==='log'?'尚無審核紀錄。':reviewPane==='money'&&f.length?'這個類別目前沒有待核銷款項。':'目前沒有需要處理的申請。','check')}</div>`)
 }
 function members(){
  return `<div class="columns"><section class="panel"><h3>會員名單</h3><p class="hint">指派權限前請核對會員編號。變更後立即生效。</p>
@@ -2266,11 +2311,13 @@ function members(){
  ${db.history.length?'<section class="panel"><h3>權限異動</h3>'+db.history.slice(0,8).map(r=>'<p class="hint">'+h(r.name)+' · '+h(C.roles[r.from]||r.from)+' 改為 '+h(C.roles[r.to]||r.to)+'<br>'+h(r.sent)+'</p>').join('')+'</section>':''}</aside></div>`
 }
 function confirmReview(kind,id,decision){
+ if(kind==='claim'&&!db.caps.money)throw Error('只有大師玩家可以審核收款。')
  const row=(kind==='proposal'?db.proposals:db.claims).find(x=>x.id===id)
- if(!row)throw Error('找不到申請。')
+ if(!row||row.state!=='pending')throw Error('找不到待處理的申請。')
  const label=decision==='rejected'?'退回申請':row.event?'核准並開放報名':'已確認收款，完成核銷'
- const summary=row.event?row.event.title+' · '+row.event.date+' '+C.span(row.event,' – '):row.title+' · '+row.method+' · '+cash(row.amount)
- show(label,`<form id="decisionForm">${input('kind',kind,'hidden')}${input('id',id,'hidden')}${input('decision',decision,'hidden')}<p class="note">${h(row.name)} · ${h(summary)}</p>
+ const summary=row.event?row.event.title+' · '+row.event.date+' '+C.span(row.event,' – '):row.title+' · '+billLine(row)+' · '+row.method+' · '+cash(row.amount)
+ show(label,`<form id="decisionForm">${input('kind',kind,'hidden')}${input('id',id,'hidden')}${input('decision',decision,'hidden')}<p class="note">${h(row.name)}${!row.event&&row.author?' · 會員 '+h(C.ref(row.author)):''} · ${h(summary)}</p>
+ ${!row.event&&row.memo?'<p class="note">付款備註：'+h(row.memo)+'</p>':''}
  ${decision==='rejected'?field('退回原因','<textarea name="reason" maxlength="150" required autofocus rows="3" placeholder="請說明需要補充或修正的內容。"></textarea>'):row.event?'<p>核准後，這個時段將保留給該活動。</p>':'<p>請先核對實際收到的款項。確認後會更新收款紀錄。</p>'}
  <button class="btn primary wide">${label}</button></form>`)
 }
@@ -2590,7 +2637,8 @@ async function action(act,el){
  }
  case 'myrequests':myRequests();break
  case 'pane':reviewPane=id;goto(4);break
- case 'reviewMoney':reviewPane='money';goto(4);break
+ case 'reviewMoney':reviewPane='money';reviewMoneyScope='all';goto(4);break
+ case 'moneyFilter':if(!db.caps.money)throw Error('只有大師玩家可以審核收款。');if(reviewKinds.some(([key])=>key===id)){reviewMoneyScope=id;render()}break
  case 'acceptRequest':if(confirm('確定承接此需求並直接發布活動？')){const code=await update({type:'acceptRequest',id});detail(code);notice('已承接並發布活動。')}break
  case 'waitApprove':await update({type:'waitApprove',code:id,person:k});detail(id);notice('已核准候補。');break
  case 'waitRemove':if(confirm('確定移除候補？')){await update({type:'waitRemove',code:id,person:k});detail(id)}break
@@ -2678,10 +2726,10 @@ async function submit(form,submitter){
  case 'wishForm':await update({type:'saveWish',id:v.id,cat:+v.cat,title:v.title,note:v.note,amount:Math.round(+v.amount*100)});close();notice(v.id?'許願籤已更新。':'已掛上許願樹。');break
  case 'grantForm':await update({type:'grantWish',id:v.id,date:v.date,label:v.label,amount:Math.round(+v.amount*100)});close();notice('願望實現！已記入支出。');break
  case 'claimManyForm':{
-  const n=await update({type:'claimMany',items:picked(form).map(el=>({ref:el.value,amount:+el.dataset.amount})),method:v.method,memo:v.memo})
+  const n=await update({type:'claimMany',items:checkedPicks(form).map(el=>({ref:el.value,amount:+el.dataset.amount})),method:v.method,memo:v.memo})
   goto(5);notice('已送出 '+n+' 筆，等候核銷。');break
  }
- case 'approveManyForm':{const n=await update({type:'approveClaims',ids:picked(form).map(el=>el.value)});close();notice('已核銷 '+n+' 筆，收款紀錄已更新。');break}
+ case 'approveManyForm':{const n=await update({type:'approveClaims',ids:checkedPicks(form).map(el=>el.value)});close();notice('已核銷 '+n+' 筆，收款紀錄已更新。');break}
  case 'decisionForm':await update({type:'review',...v});close();notice(v.decision==='rejected'?'已退回。':v.kind==='claim'?'已核銷，收款紀錄已更新。':'已核准，活動已開放報名。');break
  case 'partyForm':await update({type:'party',code,person:form.dataset.person,extra:Number(v.count)-1});detail(code);break
  case 'expenseForm':await update({type:'expense',id:v.id,date:v.date,cat:C.categories.indexOf(v.category),label:v.label,amount:Math.round(+v.amount*100)});goto(2,v.date);notice('已更新支出與本月結餘。');break
