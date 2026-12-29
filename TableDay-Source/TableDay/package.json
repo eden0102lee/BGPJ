@@ -7,7 +7,7 @@
   "scripts":{
     "build":"node scripts/build.mjs",
     "pretest":"node scripts/build.mjs",
-    "test":"node --test tests/club.test.mjs tests/line.test.mjs tests/site.test.mjs",
+    "test":"node --test tests/club.test.mjs tests/line.test.mjs tests/site.test.mjs tests/line-recovery.test.mjs",
     "line-setup":"node line-setup.mjs --open",
     "line-test":"node --env-file=.env server.mjs --line-test",
     "start":"node server.mjs",
