@@ -154,11 +154,13 @@ async function auth(req,env,action,a){
   }
   if(action==='unlinkLine'){
     if(!me.password)refuse('請先設定帳號密碼，再解除 LINE 連結。')
+    const receipts=lineReceiptStore(env)
+    await receipts.cleanup()
     await txn(env,s=>{
       const m=D.byId(s,me.id)
       if(m?.kind!=='line')refuse('這個帳號尚未連結 LINE。')
       D.rebind(s,m,'acct:'+m.id);m.kind='web'
-      return {value:true,audit:[{id:m.id,name:m.name,action:'解除 LINE 連結'}]}
+      return {value:true,statements:[receipts.invalidateActor(m.id)],audit:[{id:m.id,name:m.name,action:'解除 LINE 連結'}]}
     })
     return reply({ok:true})
   }
@@ -364,15 +366,18 @@ async function admin(req,env,a){
       return {value:true,audit:log('修改會員名稱',old+' → '+m.name)}
     })
     return reply({ok:true})
-  case 'suspend':
+  case 'suspend':{
     if(typeof a.on!=='boolean')refuse('操作不正確。')
+    const receipts=lineReceiptStore(env)
+    if(a.on)await receipts.cleanup()
     await txn(env,s=>{
       const m=member(s)
       return {value:true,audit:log(a.on?'停用會員':'恢復會員',m.name),statements:[
         env.DB.prepare('INSERT INTO accounts(member_id,status,created) VALUES(?,?,?) ON CONFLICT(member_id) DO UPDATE SET status=excluded.status').bind(m.id,a.on?'suspended':'active',now),
-        ...(a.on?[endSessions(env,m.id),env.DB.prepare('DELETE FROM tokens WHERE member_id=?').bind(m.id)]:[])]}
+        ...(a.on?[endSessions(env,m.id),env.DB.prepare('DELETE FROM tokens WHERE member_id=?').bind(m.id),receipts.invalidateActor(m.id)]:[])]}
     })
     return reply({ok:true})
+  }
   case 'signOut':
     await txn(env,s=>({value:true,statements:[endSessions(env,member(s).id)],audit:log('登出會員裝置',member(s).name)}))
     return reply({ok:true})
@@ -398,12 +403,15 @@ async function admin(req,env,a){
     return new Response(text,{headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}})
   }
   case 'restore':{
-    const next=readBackup(a.backup)
+    const next=readBackup(a.backup),receipts=lineReceiptStore(env)
+    // Do not redeliver a balance or transaction result computed from the replaced ledger.
+    // Keep the event tombstones to prevent accidental re-execution after restoration.
+    await receipts.cleanup()
     const value=await txn(env,s=>{
       const keep={invite:s.invite,seen:s.seen,archivedBefore:''}
       for(const k of Object.keys(s))delete s[k]
       Object.assign(s,D.fresh(),structuredClone(next),keep)
-      return {statements:ARCHIVED.map(t=>env.DB.prepare('UPDATE '+t+' SET archived=0 WHERE archived=1')),value:{members:s.members.length,events:s.events.length,orders:s.orders.length},audit:log('還原備份',s.members.length+' 位會員 · '+s.events.length+' 場活動')}
+      return {statements:[...ARCHIVED.map(t=>env.DB.prepare('UPDATE '+t+' SET archived=0 WHERE archived=1')),receipts.invalidate()],value:{members:s.members.length,events:s.events.length,orders:s.orders.length},audit:log('還原備份',s.members.length+' 位會員 · '+s.events.length+' 場活動')}
     },true)
     return reply(value)
   }
@@ -414,7 +422,7 @@ async function admin(req,env,a){
 const notFound='<!doctype html><html lang="zh-Hant"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>找不到頁面｜揪一桌</title><link rel="stylesheet" href="/site.css"><main class="wrap onboarding"><section class="panel"><h2>找不到這個頁面</h2><p>網址可能已變更。</p><p><a href="/">回到首頁</a></p></section></main></html>'
 export default {
   // A thrown error marks the run as failed in the Cloudflare dashboard.
-  async scheduled(_event,env){await monthlyBackup(env)},
+  async scheduled(_event,env){try{await lineReceiptStore(env).cleanup()}finally{await monthlyBackup(env)}},
   async fetch(req,env){
     const url=new URL(req.url),path=url.pathname
     env={...env,PDF_ON_WEB:true,LINE_TEST_USER_ID:'',isSuspended:user=>suspended(env,user)}
@@ -422,7 +430,7 @@ export default {
     try{
       if(path==='/api/auth/line/callback'&&req.method==='GET')return await lineCallback(req,env)
       if(req.method!=='POST')return reply({},405)
-      if(path==='/api/line/webhook')return await webhook(req,env)
+      if(path==='/api/line/webhook')return await webhook(req,{...env,lineReceipts:lineReceiptStore(env)})
       // Cookies are only honoured for requests made by this site itself.
       if(req.headers.get('origin')!==url.origin)return reply({error:'請從網站操作。'},403)
       let a
