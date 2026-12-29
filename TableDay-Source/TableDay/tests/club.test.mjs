@@ -944,7 +944,7 @@ test('usual payment method follows the member own submissions and stays private'
  // The private chat offers it first, and every other method stays available.
  const number=mine().bills[0].ref.slice(0,8).toUpperCase(),labels=i=>c.quick(s,'sim-'+i,false,'付款 '+number).slice(0,4).map(x=>x[0])
  assert.equal(labels(0)[0],'常用 · 轉帳');assert.equal(new Set(labels(0)).size,4)
- assert.ok(labels(1).every(x=>x.startsWith('已付')))
+ assert.ok(labels(1).every(x=>!x.startsWith('已付')&&!x.startsWith('常用')))
  // A prefilled choice is only a default.
  run({type:'claim',...pick(mine().bills[0]),method:'現金'})
  assert.equal(s.claims[0].method,'現金')
@@ -1083,4 +1083,18 @@ test('24:00 closes the day and is stored as midnight',()=>{
  c.register(s,'sim-9','小測','sim')
  c.bot(s,'開團 '+c.plus(d,6)+' 19:00 24:00 6 100 午夜團','sim-9')
  assert.equal(s.proposals[0].event.end,'00:00')
+})
+
+test('LINE ambiguous own display codes never create a chooseable payment method',()=>{
+ const {s,mine}=owing(),user='sim-0',rows=mine().bills
+ const a=s.events[0].people.find(p=>p.user===user),b=s.events[1].people.find(p=>p.user===user)
+ a.id='01234567'+'a'.repeat(24);b.id='01234567'+'b'.repeat(24)
+ const web={bills:'https://fixture.example/#page=5'}
+ const answer=c.bot(s,'付款 01234567',user,'',false,undefined,web)
+ assert.match(answer,/簡短編號重複/)
+ assert.match(answer,/#page=5/)
+ const options=c.quick(s,user,false,'付款 01234567')
+ assert.ok(options.every(x=>!x[1].includes('01234567')))
+ assert.match(c.bot(s,'申請核銷 01234567 現金',user,'',false,undefined,web),/簡短編號重複/)
+ assert.equal(s.claims.length,0)
 })
