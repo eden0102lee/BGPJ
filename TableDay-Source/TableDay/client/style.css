@@ -284,6 +284,12 @@ nav{gap:clamp(10px,1.25vw,21px)}
 .tab{font-size:.96rem;gap:6px}
 .tab sup{background:#ffe6a6;min-width:21px;font-size:.82rem;color:#754310;border-radius:18px;padding:2px 5px;line-height:1.25}
 .account span{max-width:96px;text-overflow:ellipsis;overflow:hidden}
+.offline-notice{background:#fff5de;border-bottom:1px solid #ebd7a7;color:#62481a}
+.offline-notice>.wrap{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding-block:9px}
+.offline-notice b{font-size:.95rem;color:#704b06}
+.offline-notice small{display:inline-block;margin-left:9px;color:#765f29;font-size:.83rem}
+.offline-notice p{font-size:.83rem;color:#765f29}
+.offline-link{text-decoration:none}
 .trialbar{background:#eaf3ec;border-bottom:1px solid #dce9de}
 .trialbar>.wrap{min-height:49px;gap:8px}
 .trialbar b{font-size:.86rem;color:#1e6c51}
@@ -463,3 +469,15 @@ nav{gap:clamp(10px,1.25vw,21px)}
 @media(min-width:786px) and (max-width:1240px){nav .tab svg{display:none}}
 @media(min-width:786px) and (max-width:1020px){.many{gap:6px}.bar .many .tab{font-size:.8rem;gap:3px}}
 @media(max-width:785px){.bar .many .tab svg{display:block}.bar .many .tab{font-size:.7rem;letter-spacing:-.05em}}
+
+/* Public monthly comparison shares the existing panel and numeric style. */
+.reportCompare{margin:18px 0 22px}
+.reportCompareHead{flex-wrap:wrap;gap:12px;align-items:flex-end}
+.reportCompareHead .inline{flex-wrap:wrap;align-items:flex-end;gap:10px}
+.reportCompareHead .field{min-width:120px;margin:0}
+.reportCompareTable{width:100%;border-collapse:collapse;table-layout:fixed;font-variant-numeric:tabular-nums;margin-top:16px}
+.reportCompareTable th,.reportCompareTable td{padding:10px 4px;border-bottom:1px solid var(--line);text-align:right;overflow-wrap:anywhere}
+.reportCompareTable th:first-child{text-align:left;width:32%}
+.reportCompareTable thead th{font-size:.83rem;color:var(--muted);font-weight:500}
+.reportCompareTable tbody th{font-weight:600}
+@media(max-width:540px){.reportCompareTable th,.reportCompareTable td{font-size:.86rem;padding:9px 2px}.reportCompareHead .inline{width:100%}.reportCompareHead .field{flex:1;min-width:105px}}

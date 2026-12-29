@@ -61,7 +61,58 @@ function tableDay(){
       if(e.place!==venue){e.legacyPlace=e.place;e.place=venue}
       for(const p of e.people)if(!p.user)p.user='manual-'+p.id
     }
+    upgradeLegacyDiners(s)
     return s
+  }
+  // Old exports sometimes used one order id for several diners. Stable ids are needed
+  // even on a read-only load: the next request must see the same reference. Do not
+  // change paid links, or guess which diner an ambiguous pending claim belongs to.
+  const legacyLinks=o=>(o.links||[]).filter(l=>!l.id)
+  const duplicateDiner=(o,l)=>(o.links||[]).filter(x=>x.name===l.name).length>1
+  function legacyClaimLink(o,c,amounts){
+    if(c.order&&c.order!==o.id||c.kind&&c.kind!=='外送費')return null
+    // Include all links, not just those without an id. An old title may point to
+    // an already numbered diner; it must never silently settle another diner.
+    const candidates=(o.links||[]).filter(l=>l.member===c.author&&(!c.title||c.title===o.shop+' · '+l.name))
+    const l=candidates.length===1?candidates[0]:null
+    return l&&!l.id&&!o.paid.includes(l.name)&&amounts.get(l.name)===c.amount?l:null
+  }
+  function dinerNeedsReview(s,o,l,amounts){
+    if(duplicateDiner(o,l))return true
+    if(o.paid.includes(l.name))return false
+    if(s.claims.some(c=>c.state==='pending'&&c.ref===o.id&&!legacyClaimLink(o,c,amounts)))return true
+    return !l.id&&legacyLinks(o).length>1
+  }
+  function legacyId(text){
+    return [0x811c9dc5,0x9e3779b9,0x85ebca6b,0xc2b2ae35].map(seed=>{
+      let h=seed
+      for(let i=0;i<text.length;i++)h=Math.imul(h^text.charCodeAt(i),0x01000193)
+      return (h>>>0).toString(16).padStart(8,'0')
+    }).join('')
+  }
+  function upgradeLegacyDiners(s){
+    const orders=s.orders.filter(o=>legacyLinks(o).length>1)
+    if(!orders.length)return
+    const used=new Set([...s.events.flatMap(e=>e.people.map(p=>p.id)),...s.orders.flatMap(o=>[o.id,...(o.links||[]).map(l=>l.id).filter(Boolean)])])
+    for(const o of orders){
+      const all=legacyLinks(o),open=all.filter(l=>!o.paid.includes(l.name))
+      if(!open.length||new Set(o.links.map(l=>l.name)).size!==o.links.length)continue
+      const previous=s.claims.filter(c=>c.ref===o.id&&c.state!=='approved')
+      const amounts=new Map(shares(o).map(r=>[r.name,r.amount]))
+      const matches=previous.map(c=>({c,l:legacyClaimLink(o,c,amounts)}))
+      if(matches.some(({c,l})=>c.state==='pending'&&!l))continue
+      for(const l of open){
+        const seed=JSON.stringify([o.id,l.name,l.member,o.links.indexOf(l)])
+        let n=0,id
+        do{id=legacyId(seed+'|'+n++)}while(used.has(id))
+        used.add(id);l.id=id
+      }
+      for(const {c,l} of matches)if(l)c.ref=l.id
+      for(const r of s.reminders)if(Array.isArray(r.refs)&&r.refs.includes(o.id)){
+        const refs=open.filter(l=>l.member===r.member).map(l=>l.id)
+        if(refs.length)r.refs=[...new Set(r.refs.flatMap(ref=>ref===o.id?refs:[ref]))]
+      }
+    }
   }
   function demo(){
     const s=fresh()
@@ -168,7 +219,8 @@ function tableDay(){
     if(!admin&&status(e)!=='報名中')fail('這場活動'+status(e)+'，目前無法報名。')
     if(e.cancelled)fail('活動已取消。')
     name=clean(name,64)
-    if(user&&(e.people.some(p=>p.user===user)||e.waitlist?.some(p=>p.user===user)))fail('你已經報名這一場了。')
+    if(user&&e.people.some(p=>p.user===user))fail('你已經報名這一場了。')
+    if(user&&e.waitlist?.some(p=>p.user===user))fail('這位玩家已加入候補，請等候核准或先取消候補。')
     if(!user.startsWith('line:')&&e.people.some(p=>norm(p.name)===norm(name)))fail('名單中已有同名朋友，請確認報名或更換暱稱。')
     const extra=num(data.extra??0,0,99)
     if(seats(e)+1+extra>e.cap)fail('只剩 '+(e.cap-seats(e))+' 個名額，請減少同行人數。')
@@ -186,8 +238,17 @@ function tableDay(){
     const e={title:clean(data.title,40),place:venue,date:data.date,start:data.start,end:data.end,art:num(data.art,0,3),cap:num(data.cap,1,100),fee:num(data.fee,0,10000000),note:clean(data.note||'',220,true),closed:!!old&&!!data.closed}
     if(old)e.code=old.code
     if(old&&seats(old)>e.cap)fail('人數上限不能低於已報名人數。')
+    // A waiting party must still fit as a whole in the event, even after an organizer changes it.
+    // Do not silently resize, remove or promote anyone on the waiting list.
+    if(old&&e.cap<old.cap){
+      const tooLarge=old.waitlist?.find(p=>party(p)>e.cap)
+      if(tooLarge)fail('候補名單中有 '+party(tooLarge)+' 人的一組，請先確認或移除該候補，再調低人數上限。')
+    }
     if(old&&old.fee!==e.fee&&old.people.some(p=>p.paid||pending(s,p.id)))fail('已有收款或核銷申請，請先核對。')
     if(old)for(const p of old.people)if(p.arrival||p.departure)attendance(p,e)
+    if(old&&(e.start!==old.start||e.end!==old.end))for(const p of old.waitlist||[]){
+      if(p.arrival||p.departure)try{attendance(p,e)}catch{fail('候補「'+p.name+'」的到離時間與新時段不符，請先確認候補資料再修改活動。')}
+    }
     const other=conflict(s,e)
     if(other)fail(venue+'與 #'+other.code+' 的時段重疊，請重新選擇時間。')
     return e
@@ -225,13 +286,13 @@ function tableDay(){
     for(const o of s.orders){
       const links=(o.links||[]).filter(l=>byMember.has(l.member))
       if(!links.length)continue
-      const split=shares(o)
+      const split=shares(o),amounts=new Map(split.map(r=>[r.name,r.amount]))
       for(const link of links){
         const r=split.find(r=>r.name===link.name)
-        if(r&&r.amount)byMember.get(link.member).push({ref:link.id||o.id,kind:'外送費',title:o.shop+' · '+link.name,date:o.date,amount:r.amount,paid:r.paid,order:o.id,diner:r.name})
+        if(r&&r.amount)byMember.get(link.member).push({ref:link.id||o.id,kind:'外送費',title:o.shop+' · '+link.name,date:o.date,amount:r.amount,paid:r.paid,order:o.id,diner:r.name,...(dinerNeedsReview(s,o,link,amounts)?{needsReview:true}:{})})
       }
     }
-    for(const [id,rows] of byMember)byMember.set(id,rows.map(r=>({...r,waiting:waiting.has(r.ref)})).sort((a,b)=>b.date.localeCompare(a.date)))
+    for(const [id,rows] of byMember)byMember.set(id,rows.map(r=>({...r,waiting:!r.paid&&(r.needsReview||waiting.has(r.ref))===true})).sort((a,b)=>b.date.localeCompare(a.date)))
     return byMember
   }
   const bills=(s,m)=>!m||m.role==='owner'?[]:billsFor(s,[m]).get(m.id)
@@ -240,7 +301,7 @@ function tableDay(){
   function dues(s){
     const all=billsFor(s,s.members)
     return s.members.map(m=>{
-      const open=all.get(m.id).filter(b=>!b.paid),rows=open.filter(b=>!b.waiting),waiting=open.filter(b=>b.waiting)
+      const open=all.get(m.id).filter(b=>!b.paid),rows=open.filter(b=>!b.waiting),waiting=open.filter(b=>b.waiting&&!b.needsReview)
       return {id:m.id,name:m.name,rows,total:total(rows),waiting:waiting.length,waitingTotal:total(waiting),reminded:s.reminders.find(r=>r.member===m.id)?.sent||''}
     }).filter(d=>d.rows.length)
   }
@@ -332,6 +393,7 @@ function tableDay(){
     // Check every row before writing any claim, so a batch is all or nothing.
     const rows=items.map(item=>{
       const row=open.find(r=>r.ref===item?.ref)
+      if(row?.needsReview)fail('這筆舊版外送分帳需請屋主先人工核對會員對應。')
       if(!row||row.paid||row.waiting||row.amount<=0)fail('此筆帳單已結清、已送審或不屬於你。')
       if(item.amount!==undefined&&item.amount!==row.amount)fail('帳單金額已更新，請重新核對。')
       return row
@@ -343,7 +405,8 @@ function tableDay(){
   }
   function claimedBill(s,request){
     const r=bills(s,byId(s,request.author)).find(x=>x.ref===request.ref)
-    if(!r||r.paid||r.amount!==request.amount)fail('帳目已變動，請退回申請再核對。')
+    if(r?.needsReview)fail('這筆舊版外送分帳需先退回申請，再由屋主人工核對會員對應。')
+    if(!r||r.paid||r.amount!==request.amount||request.kind&&r.kind!==request.kind||request.order&&r.order!==request.order||r.kind==='外送費'&&request.title&&r.title!==request.title)fail('帳目已變動，請退回申請再核對。')
     return r
   }
   function approveClaims(s,me,ids){
@@ -419,7 +482,8 @@ function tableDay(){
   function archivable(s,before){
     const waiting=waitingRefs(s),old=d=>d<before&&!s.reopened[d.slice(0,7)]
     return {
-      events:s.events.filter(e=>old(e.date)&&!e.people.some(p=>waiting.has(p.id)||!e.cancelled&&e.fee&&!p.paid&&!p.free)),
+      // An overnight event may start before the cutoff yet still hold the venue past it.
+      events:s.events.filter(e=>old(e.date)&&(e.cancelled||ends(e)<=before+' 00:00')&&!e.people.some(p=>waiting.has(p.id)||!e.cancelled&&e.fee&&!p.paid&&!p.free)),
       orders:s.orders.filter(o=>old(o.date)&&!s.claims.some(c=>c.order===o.id&&c.state==='pending')&&shares(o).every(r=>r.paid||!r.amount)),
       claims:s.claims.filter(c=>c.state!=='pending'&&old((c.decided||c.sent).slice(0,10))),
       proposals:s.proposals.filter(p=>p.state!=='pending'&&old((p.decided||p.sent).slice(0,10)))
@@ -431,16 +495,34 @@ function tableDay(){
     const months=byMonth({expenses:[],events})
     for(const month of months.keys())s.closed[month].push(...actuals(months,month,{}).income)
   }
+  // Receipt text extraction can remove invisible layout controls. Match those harmless
+  // formatting variants, not similar spellings, and never pick between conflicting aliases.
+  const dinerKey=name=>typeof name==='string'?R.normalizeText(name).replace(/\s/g,'').toLowerCase():''
+  function dinerMatches(list,name){
+    const key=dinerKey(name)
+    return key?(list||[]).filter(x=>dinerKey(x.name)===key):[]
+  }
+  const dinerAliasAmbiguous=(list,name)=>new Set(dinerMatches(list,name).map(x=>x.member)).size>1
   function dinerAlias(list,name){
-    return list?.find(x=>norm(x.name)===norm(name))
+    const matches=dinerMatches(list,name)
+    return new Set(matches.map(x=>x.member)).size===1?matches[0]:undefined
   }
   function saveAlias(s,user,name,member){
-    const existing=s.dinerAliases.find(x=>x.user===user&&norm(x.name)===norm(name))
-    if(existing)Object.assign(existing,{name,member})
+    if(!dinerKey(name))fail('姓名缺少可辨識文字，請更正姓名或取消記住配對。')
+    const matches=dinerMatches(s.dinerAliases.filter(x=>x.user===user),name)
+    // An explicit correction updates an existing exact alias; if the formatting
+    // variants already disagree, leave the other aliases for manual review.
+    const exact=matches.filter(x=>norm(x.name)===norm(name))
+    const consistent=dinerAlias(matches,name)
+    if(consistent){
+      // Redundant aliases that already agreed are one remembered mapping.
+      for(const alias of matches)alias.member=member
+      consistent.name=name
+    }else if(exact.length===1)Object.assign(exact[0],{name,member})
     else s.dinerAliases.push({id:uid(),user,name,member})
   }
   function suggestedMembers(name,contacts){
-    return contacts.filter(m=>norm(m.name)===norm(name))
+    return dinerMatches(contacts,name)
   }
   function memberOrder(s,me,a){
     if(a.type==='receipt'||a.type==='manual'){
@@ -632,7 +714,8 @@ function tableDay(){
         if(a.remember===true){
           const choices=new Map()
           for(const {name,member} of links){
-            const key=norm(name)
+            const key=dinerKey(name)
+            if(!key)fail('姓名缺少可辨識文字，請更正姓名或取消記住配對。')
             if(choices.has(key)&&choices.get(key)!==member)fail('相同姓名對應到不同會員，請取消記住配對後再確認。')
             choices.set(key,member)
           }
@@ -642,13 +725,16 @@ function tableDay(){
       }else if(a.type==='foodPaid'||a.type==='linkFood'){
         if(!shares(o).some(r=>r.name===a.name))fail('找不到點餐人。')
         o.links??=[]
-        const l=o.links.find(l=>l.name===a.name)
-        if(l&&pending(s,l.id||o.id))fail('這筆費用正在核銷，請先到審核中心處理。')
+        const links=o.links.filter(l=>l.name===a.name)
+        if(links.some(l=>pending(s,l.id||o.id)))fail('這筆費用正在核銷，請先到審核中心處理。')
         if(a.type==='foodPaid'){
+          const amounts=new Map(shares(o).map(r=>[r.name,r.amount]))
+          if(links.some(l=>dinerNeedsReview(s,o,l,amounts)))fail('這筆外送分帳需請屋主先人工核對會員對應。')
           o.paid=o.paid.filter(p=>p!==a.name);if(a.on)o.paid.push(a.name)
         }else{
           if(o.paid.includes(a.name))fail('已收款，無法變更連結。')
           if(a.member&&!byId(s,a.member))fail('找不到這位會員。')
+          if(a.member&&a.remember===true&&!dinerKey(a.name))fail('姓名缺少可辨識文字，請更正姓名或取消記住配對。')
           o.links=o.links.filter(l=>l.name!==a.name)
           if(a.member&&a.remember===true)saveAlias(s,linkActor,a.name,a.member)
           if(a.member)o.links.push({name:a.name,member:a.member,id:uid()})
@@ -677,7 +763,10 @@ function tableDay(){
   function paymentRecords(s){
     const waiting=waitingRefs(s)
     return [...s.events.filter(e=>!e.cancelled).flatMap(e=>e.people.map(p=>({date:e.date,title:e.title,kind:'入場費',name:p.name,count:party(p),amount:p.free?0:e.fee*party(p),state:p.free||!e.fee?'免收費':p.paid?'已收費':waiting.has(p.id)?'待核銷':'未收費'}))),
-      ...s.orders.flatMap(o=>shares(o).map(r=>({date:o.date,title:o.shop,kind:'外送費',name:r.name,count:1,amount:r.amount,state:r.paid?'已收費':o.links?.some(l=>l.name===r.name&&waiting.has(l.id))?'待核銷':'未收費'})))].sort((a,b)=>b.date.localeCompare(a.date))
+      ...s.orders.flatMap(o=>{
+        const split=shares(o),amounts=new Map(split.map(r=>[r.name,r.amount]))
+        return split.map(r=>({date:o.date,title:o.shop,kind:'外送費',name:r.name,count:1,amount:r.amount,state:o.links?.some(l=>l.name===r.name&&dinerNeedsReview(s,o,l,amounts))?(r.paid?'已收費（待人工核對）':'待人工核對'):r.paid?'已收費':o.links?.some(l=>l.name===r.name&&waiting.has(l.id||o.id))?'待核銷':'未收費'}))
+      })].sort((a,b)=>b.date.localeCompare(a.date))
   }
   function view(s,user,admin){
     upgrade(s)
@@ -717,7 +806,7 @@ function tableDay(){
     return [...(v.caps.requests?v.proposals:[]),...(v.caps.money?v.claims:[])].filter(r=>r.state==='pending'&&r.author!==v.me?.id)
   }
   const stateName={pending:'待審核',approved:'已核准',rejected:'已退回',withdrawn:'已撤回'}
-  function bot(s,msg,user,name='',admin=false){
+  function bot(s,msg,user,name='',admin=false,receiptHelp='傳送 Uber Eats PDF 建立分帳'){
     upgrade(s)
     if(!admin&&name&&!actor(s,user))register(s,user,name,user.startsWith('line:')?'line':'sim')
     const v=view(s,user,admin), me=v.me
@@ -778,13 +867,18 @@ function tableDay(){
       return info(e)+'\n本人與同行共 '+party(p)+' 人，預計 '+(p.arrival||e.start)+' – '+((p.departure||e.end)==='00:00'||overnight(e)&&(p.departure||e.end)<e.start?'隔日 ':'')+(p.departure||e.end)+(p.memo?' · '+p.memo:'')
     }).join('\n\n')||'還沒有報名的活動。'
     if(/^(我的|查|看|查看)?(費用|帳單|賬單|帳款|應付金額)$/.test(text)||/^(我)?(還)?(欠|要付|要繳|要給|需付)多少(錢|元)?$/.test(text)){
-      const open=v.bills.filter(b=>!b.paid),total=arr=>cash(arr.reduce((a,b)=>a+b.amount,0))
+      const open=v.bills.filter(b=>!b.paid),total=arr=>cash(arr.reduce((a,b)=>a+b.amount,0)),review=v.bills.filter(b=>b.needsReview)
       if(!v.bills.length)return '你目前沒有帳單。餐費要先由外送發起人或屋主連結會員。'
-      return '我的帳單 · '+me.name+'\n待付款 '+total(open.filter(b=>!b.waiting))+' · 待核銷 '+total(open.filter(b=>b.waiting))+'\n\n'+[...open,...v.bills.filter(b=>b.paid)].slice(0,22).map(r=>r.date+' '+r.title+'\n'+r.kind+(r.count>1?'（'+r.count+' 人）':'')+' '+cash(r.amount)+' · '+(r.paid?'已結清':r.waiting?'待核銷':'未付款 #'+ref(r.ref))).join('\n\n')+(open.some(b=>!b.waiting)?'\n\n已付款請點下方帳單，或輸入「申請核銷 單號 轉帳 選填備註」。':'')
+      return '我的帳單 · '+me.name+'\n待付款 '+total(open.filter(b=>!b.waiting))+' · 待核銷 '+total(open.filter(b=>b.waiting&&!b.needsReview))+(review.length?' · 待人工核對 '+review.length+' 筆':'')+'\n\n'+[...open,...v.bills.filter(b=>b.paid)].slice(0,22).map(r=>r.date+' '+r.title+'\n'+r.kind+(r.count>1?'（'+r.count+' 人）':'')+' '+cash(r.amount)+' · '+(r.needsReview?(r.paid?'已結清（待人工核對）':'待人工核對'):r.paid?'已結清':r.waiting?'待核銷':'未付款 #'+ref(r.ref))).join('\n\n')+(open.some(b=>!b.waiting)?'\n\n已付款請點下方帳單，或輸入「申請核銷 單號 轉帳 選填備註」。':'')
     }
     if(cmd==='選擇人數'){
       const item=eventBy(s,n)
       if(item.people.some(p=>p.user===user))return '你已經報名這一場了。輸入「同行 '+n+' +0」改為僅本人，或用 +1、+2 等指定同行人數。'
+      const waiting=item.waitlist.findIndex(p=>p.user===user)
+      if(waiting>=0){
+        if(status(item)==='已結束')return '這場活動已結束，未遞補。'
+        return '你目前候補第 '+(waiting+1)+' 組，共 '+party(item.waitlist[waiting])+' 人。請等候核准，或輸入「取消候補 '+n+'」。'
+      }
       if(status(item)!=='報名中')return info(item)+(status(item)==='已額滿'?'\n活動已額滿，可輸入「候補 '+n+' +0」加入候補。':'\n這一場已無法報名，請選擇其他活動。')
       const left=item.cap-seats(item)
       return info(item)+'\n'+(left===1?'僅剩 1 個名額，可報名本人。':'請選擇同行人數，最多再帶 '+(left-1)+' 人。也可輸入「參加 '+n+' +'+Math.min(2,left-1)+'」。')
@@ -824,15 +918,18 @@ function tableDay(){
       dispatch({type:'review',kind:item.event?'proposal':'claim',id:item.id,decision:cmd==='核准'?'approved':'rejected',reason:tail})
       return '申請 #'+n+' 已'+cmd+'。'
     }
-    return '嗨，'+(me?.name||'朋友')+'！我是信義桌遊小屋助手。\n「活動」看近期活動、按參加\n「我的活動」看報名和到離時間\n「時段 明天」看場地\n「取消 編號」取消報名\n「候補 編號 +2」加入候補\n「取消候補 編號」取消候補\n「帳單」查詢費用、申請核銷\n「收支」查看小屋預算及支出\n傳送 Uber Eats PDF 建立分帳\n「開團 教學」看活動申請範例\n「我的申請」看審核結果'+(v.caps.money||v.caps.requests?'\n「待審」查看可處理項目':'')+'\n輸入「分帳」查當日外送。'
+    return '嗨，'+(me?.name||'朋友')+'！我是信義桌遊小屋助手。\n「活動」看近期活動、按參加\n「我的活動」看報名和到離時間\n「時段 明天」看場地\n「取消 編號」取消報名\n「候補 編號 +2」加入候補\n「取消候補 編號」取消候補\n「帳單」查詢費用、申請核銷\n「收支」查看小屋預算及支出\n'+receiptHelp+'\n「開團 教學」看活動申請範例\n「我的申請」看審核結果'+(v.caps.money||v.caps.requests?'\n「待審」查看可處理項目':'')+'\n輸入「分帳」查當日外送。'
   }
   function quick(s,user,admin,text=''){
     const v=view(s,user,admin),out=[]
     const joined=text.match(/^(?:參加|報名) #?(\d+)/)
     const myEvent=joined&&v.events.find(e=>e.code===joined[1]&&e.people.some(p=>p.mine))
     const choice=text.match(/^選擇人數 (\d+)$/)
-    const target=choice&&v.events.find(e=>e.code===choice[1]&&status(e)==='報名中'&&!e.people.some(p=>p.mine))
-    if(target){
+    const chosen=choice&&v.events.find(e=>e.code===choice[1]&&!e.cancelled)
+    const target=chosen&&status(chosen)==='報名中'&&!chosen.waitPosition&&!chosen.people.some(p=>p.mine)&&chosen
+    if(chosen?.waitPosition&&status(chosen)!=='已結束'){
+      out.push(['取消候補 #'+chosen.code,'取消候補 '+chosen.code])
+    }else if(target){
       for(let n=0;n<Math.min(6,target.cap-seats(target));n++)out.push([(n===0?'本人':'同行 +'+n)+' '+cash(target.fee*(n+1)),'參加 '+target.code+' +'+n])
     }else if(myEvent){
       const mine=myEvent.people.find(p=>p.mine)
@@ -846,13 +943,16 @@ function tableDay(){
     }else if(/帳單|費用|多少|賬單|帳款|應付金額/.test(text)){
       for(const b of v.bills.filter(b=>!b.paid&&!b.waiting).slice(0,7))out.push(['申請 '+(b.code?'#'+b.code:'餐費 '+ref(b.ref).slice(0,4))+' '+cash(b.amount),'付款 '+ref(b.ref)])
     }else if(!admin){
-      const list=sorted(v.events).filter(e=>status(e)==='報名中'&&!e.people.some(p=>p.mine))
-      for(const e of list.slice(0,5))out.push(['參加 #'+e.code,'選擇人數 '+e.code])
+      const events=sorted(v.events)
+      const waits=events.filter(e=>e.waitPosition&&!e.cancelled&&status(e)!=='已結束')
+      for(const e of waits.slice(0,3))out.push(['取消候補 #'+e.code,'取消候補 '+e.code])
+      const list=events.filter(e=>status(e)==='報名中'&&!e.waitPosition&&!e.people.some(p=>p.mine))
+      for(const e of list.slice(0,5-out.length))out.push(['參加 #'+e.code,'選擇人數 '+e.code])
     }
     out.push(['活動','活動'],['我的帳單','帳單'],['小屋收支','收支'],['我的活動','我的活動'],['明日時段','時段 明天'],['我的申請','我的申請'])
     if(v.caps.requests||v.caps.money)out.push(['待審核','待審'])
     if(!admin)out.push(['申請開團','開團 教學'])
     return out.slice(0,13)
   }
-  return {wishLimit,payMethods,dinerAlias,suggestedMembers,defaultFee,canManage,seats,party,categories,monthReport,R,uid,fresh,demo,names,day,plus,clock,validDate,dateText,status,cash,apply,view,join,sorted,bot,addOrder,shares,bill,info,upgrade,roles,venue,actor,byId,register,rebind,dues,bills,paymentRecords,archivable,closeMonths,rights,queue,personas,seedProfiles,quick,conflict,overnight,ends,during,span,ref,timeOK,stateName,lineEndpoint}
+  return {wishLimit,payMethods,dinerAlias,dinerAliasAmbiguous,suggestedMembers,defaultFee,canManage,seats,party,categories,monthReport,R,uid,fresh,demo,names,day,plus,clock,validDate,dateText,status,cash,apply,view,join,sorted,bot,addOrder,shares,bill,info,upgrade,roles,venue,actor,byId,register,rebind,dues,bills,paymentRecords,archivable,closeMonths,rights,queue,personas,seedProfiles,quick,conflict,overnight,ends,during,span,ref,timeOK,stateName,lineEndpoint}
 }
