@@ -92,7 +92,7 @@ const order=id=>db.orders.find(o=>o.id===id)
 function badge(e){const t=status(e);return `<span class="tag ${t==='報名中'?'open':t==='已額滿'?'full':''}">${t}</span>`}
 function card(e){
   const mine=e.people.find(x=>x.mine)
-  return `<article class="event" data-act="detail:${e.code}"><div class="cover">${art(e.art)}</div><div class="event-body"><div class="event-title"><h3>${h(e.title)}</h3>${badge(e)}</div><div class="meta">${ic('calendar',17)}<span>${e.date===day()?'今天，':e.date===plus(day(),1)?'明天，':''}${dateText(e.date)}<span class="gap"></span>${e.start} – ${e.end}</span></div><div class="meta">${ic('pin',17)}${h(e.place)}<span class="pipe"></span>${ic('coin',17)}${e.fee?cash(e.fee)+' / 人':'免費'}</div><div class="people"><div class="stack">${e.people.slice(0,4).map((p,i)=>avatar(p.name,i+(+e.code%3))).join('')}${C.seats(e)>Math.min(4,e.people.length)?`<span>+${C.seats(e)-Math.min(4,e.people.length)}</span>`:''}</div><span><b>${C.seats(e)}</b> / ${e.cap} 人</span></div></div>${btn((!db.admin&&!mine&&status(e)==='報名中'?'participate:':'detail:')+e.code,e.manage?'管理活動':mine?'我的報名':e.waitPosition?'候補中':status(e)==='報名中'?'參加':'活動詳情','','outline manage')}</article>`
+  return `<article class="event" data-act="detail:${e.code}"><div class="cover">${art(e.art)}</div><div class="event-body"><div class="event-title"><h3>${h(e.title)}</h3>${badge(e)}</div><div class="meta">${ic('calendar',17)}<span>${e.date===day()?'今天，':e.date===plus(day(),1)?'明天，':e.date<day()&&status(e)!=='已結束'?'進行中，':''}${dateText(e.date)}<span class="gap"></span>${C.span(e,' – ')}</span></div><div class="meta">${ic('pin',17)}${h(e.place)}<span class="pipe"></span>${ic('coin',17)}${e.fee?cash(e.fee)+' / 人':'免費'}</div><div class="people"><div class="stack">${e.people.slice(0,4).map((p,i)=>avatar(p.name,i+(+e.code%3))).join('')}${C.seats(e)>Math.min(4,e.people.length)?`<span>+${C.seats(e)-Math.min(4,e.people.length)}</span>`:''}</div><span><b>${C.seats(e)}</b> / ${e.cap} 人</span></div></div>${btn((!db.admin&&!mine&&status(e)==='報名中'?'participate:':'detail:')+e.code,e.manage?'管理活動':mine?'我的報名':e.waitPosition?'候補中':status(e)==='報名中'?'參加':'活動詳情','','outline manage')}</article>`
 }
 function calendar(){
   const d=month+'-01',first=new Date(d).getUTCDay(),t=new Date(d),num=new Date(Date.UTC(t.getUTCFullYear(),t.getUTCMonth()+1,0)).getUTCDate()
@@ -103,7 +103,7 @@ function calendar(){
   return `<section class="panel calendar"><div class="split"><h3>${t.getUTCFullYear()} 年 ${t.getUTCMonth()+1} 月</h3><div class="inline tiny">${ib('month:-1','left','上個月')}${btn('today','今天','','todaybtn')}${ib('month:1','right','下個月')}</div></div><div class="grid7 week">${[...'日一二三四五六'].map(d=>'<span>'+d+'</span>').join('')}</div><div class="grid7">${cells}</div><div class="legend"><span><em></em>有活動</span><span><em class="gold"></em>已額滿</span></div></section>`
 }
 function homeList(){
-  const es=sorted(db.events).filter(e=>!e.cancelled&&(filter==='已結束'?status(e)==='已結束':filter==='全部'?e.date>=day():filter==='已報名'?e.people.some(p=>p.mine):status(e)===filter)).filter(e=>(e.title+' '+e.place+' '+e.code+' '+e.date).toLowerCase().includes(q.toLowerCase()))
+  const es=sorted(db.events).filter(e=>!e.cancelled&&(filter==='已結束'?status(e)==='已結束':filter==='全部'?e.date>=day()||status(e)!=='已結束':filter==='已報名'?e.people.some(p=>p.mine):status(e)===filter)).filter(e=>(e.title+' '+e.place+' '+e.code+' '+e.date).toLowerCase().includes(q.toLowerCase()))
   return es.length?es.slice(0,more?9999:6).map(card).join('')+(es.length>6&&!more?btn('more','查看更多活動','','soft wide'):''):empty('目前沒有符合的活動','calendar',db.caps.publish?btn('new','新增活動','plus','primary'):'')
 }
 function home(){
@@ -126,12 +126,13 @@ function datePicker(){
  return `<div class="datepick inline">${ib('shift:-1','left','前一天')}${input('focus',focus,'date','aria-label="日期" id="focus"')}${ib('shift:1','right','後一天')}${btn('today','今天','','outline')}</div>`
 }
 function schedule(){
-  const events=onDay(focus)
+  const events=sorted(C.during(db.events.filter(e=>!e.cancelled),focus))
   const places=[C.venue]
   return head('場地時段',C.venue+' · 顯示已發布的活動。',btn('new',db.caps.publish?'新增活動':'申請開團','plus','primary'))+`<div class="columns schedule"><section class="panel"><div class="split schedule-date"><h3>${dayHeader(focus)}</h3>${datePicker()}</div><div class="ruler">${['00','04','08','12','16','20','24'].map(t=>'<span>'+t+'</span>').join('')}</div>${places.map(p=>{
     const list=events.filter(e=>e.place===p)
     const minute=t=>Number(t.slice(0,2))*60+Number(t.slice(3))
-    return `<section class="room"><div class="split"><h3>${h(p)}</h3><span class="quiet">${list.length?'已安排 '+list.length+' 場':'全天空閒'}</span></div><div class="track">${list.map(e=>`<button class="slot" data-act="detail:${e.code}" aria-label="${h(e.title)}" style="left:${minute(e.start)/14.4}%;width:${(minute(e.end)-minute(e.start))/14.4}%"></button>`).join('')}</div>${list.map(e=>`<button class="slotevent" data-act="detail:${e.code}"><b>${e.start} – ${e.end}</b> ${h(e.title)} ${badge(e)}</button>`).join('')}${btn('new',db.caps.publish?'在小屋開團':'申請使用小屋','plus','link')}</section>`
+    const from=e=>e.date<focus?0:minute(e.start),to=e=>C.overnight(e)&&e.date===focus?1440:minute(e.end)
+    return `<section class="room"><div class="split"><h3>${h(p)}</h3><span class="quiet">${list.length?'已安排 '+list.length+' 場':'全天空閒'}</span></div><div class="track">${list.map(e=>`<button class="slot" data-act="detail:${e.code}" aria-label="${h(e.title)}" style="left:${from(e)/14.4}%;width:${(to(e)-from(e))/14.4}%"></button>`).join('')}</div>${list.map(e=>`<button class="slotevent" data-act="detail:${e.code}"><b>${C.span(e,' – ',focus)}</b> ${h(e.title)} ${badge(e)}</button>`).join('')}${btn('new',db.caps.publish?'在小屋開團':'申請使用小屋','plus','link')}</section>`
   }).join('')}</section><aside>${calendar()}<div class="tip">${ic('info')}<p>小屋採整間預約，時間以 10 分鐘為單位。綠色時段已預約，待審活動不占時段。</p></div></aside></div>`
 }
 function payRow(e,p,remove=false){
@@ -157,7 +158,7 @@ function payments(){
  <section class="panel"><div class="split"><h3>各場入場費</h3><small>實收 / 應收</small></div>${r.income.map(x=>`<div class="ledgerrow"><div><b>${h(x.title)}</b><small>${x.date} · ${x.count} 人 · 每人 ${cash(x.fee)}</small></div><strong>${cash(x.amount)} <small>/ ${cash(x.due)}</small></strong></div>`).join('')||empty('本月尚無活動')}</section></div>`
  return head('收費管理','信義桌遊小屋 · 每月收支公開給會員查看。',datePicker())+duesPanel()+summary+rows+readLedger+
  (db.admin?`<div class="split section-title paytitle"><h2>${dateText(focus)} 收費名單</h2><div class="inline">${btn('unpaid',feeFilter?'顯示全部':'只看未收費','filter',feeFilter?'primary small':'outline small')}${btn('export','匯出本月','','outline small')}</div></div>
- <div class="paymentgrid">${es.map(e=>`<section class="panel"><div class="split"><h3>${h(e.title)}</h3>${btn('detail:'+e.code,'新增成員','plus','link')}</div><p>${e.start} – ${e.end} · ${C.seats(e)} 人 · 實收 ${cash(sums([e]).paid)}</p>${e.people.filter(p=>!feeFilter||(!p.free&&!p.paid&&e.fee)).map(p=>payRow(e,p)).join('')||empty(feeFilter?'沒有待收款項':'尚無報名','user')}</section>`).join('')||empty('當天沒有活動。','calendar',btn('new','新增活動','plus','primary'))}</div>`:'')
+ <div class="paymentgrid">${es.map(e=>`<section class="panel"><div class="split"><h3>${h(e.title)}</h3>${btn('detail:'+e.code,'新增成員','plus','link')}</div><p>${C.span(e,' – ')} · ${C.seats(e)} 人 · 實收 ${cash(sums([e]).paid)}</p>${e.people.filter(p=>!feeFilter||(!p.free&&!p.paid&&e.fee)).map(p=>payRow(e,p)).join('')||empty(feeFilter?'沒有待收款項':'尚無報名','user')}</section>`).join('')||empty('當天沒有活動。','calendar',btn('new','新增活動','plus','primary'))}</div>`:'')
 }
 function expense(id){
  const e=report().expenses.find(e=>e.id===id)||{date:focus,cat:2,label:'',amount:0}
@@ -397,7 +398,7 @@ function requestCard(row,mine=false){
  const overlap=pending&&proposal?C.conflict({events:db.events},e):null
  return `<article class="panel requestcard"><div class="split"><div class="inline">${ic(proposal?'calendar':'wallet')}<h3>${h(e?.title||row.title)}</h3></div><span class="tag ${pending?'full':row.state==='approved'?'open':''}">${label}</span></div>
  <div class="byline">${avatar(row.name,0)}<b>${h(row.name)}</b> <small>${row.sent} 送出</small></div>
- ${proposal?`<p>${C.venue} · ${e.date} · ${e.start} – ${e.end}</p><p>上限 ${e.cap} 人 · ${cash(e.fee)} / 人</p>${e.note?'<p class="note">'+h(e.note)+'</p>':''}`:`<p>${row.date} · ${row.kind}${row.count>1?" · "+row.count+" 人":""} · ${h(row.method)} · <b>${cash(row.amount)}</b></p>${row.memo?'<p class="note">'+h(row.memo)+'</p>':''}`}
+ ${proposal?`<p>${C.venue} · ${e.date} · ${C.span(e,' – ')}</p><p>上限 ${e.cap} 人 · ${cash(e.fee)} / 人</p>${e.note?'<p class="note">'+h(e.note)+'</p>':''}`:`<p>${row.date} · ${row.kind}${row.count>1?" · "+row.count+" 人":""} · ${h(row.method)} · <b>${cash(row.amount)}</b></p>${row.memo?'<p class="note">'+h(row.memo)+'</p>':''}`}
  ${mates.length>1?`<div class="split"><small>同批送出 ${mates.length} 筆 · 合計 ${cash(sumOf(mates))}</small>${db.caps.money&&!mine?btn('approveMany:'+row.batch,'核對整批','','link'):''}</div>`:''}
  ${overlap?'<p class="danger">時段與 #'+overlap.code+' 重疊，需重新選擇時間。</p>':''}
  ${pending?`<div class="reviewactions inline">${self?btn('withdraw:'+kind+':'+row.id,'撤回申請','','outline small'):proposal&&db.caps.requests?(db.admin?btn('reject:'+kind+':'+row.id,'退回','','outline small'):'')+btn('acceptRequest:'+row.id,'承接開團','check','primary small',overlap?'disabled':''):db.caps.money?btn('reject:'+kind+':'+row.id,'退回','','outline small')+btn('approve:'+kind+':'+row.id,'確認收款','check','primary small'):''}</div>`:
@@ -430,7 +431,7 @@ function confirmReview(kind,id,decision){
  const row=(kind==='proposal'?db.proposals:db.claims).find(x=>x.id===id)
  if(!row)throw Error('找不到申請。')
  const label=decision==='rejected'?'退回申請':row.event?'核准並開放報名':'已確認收款，完成核銷'
- const summary=row.event?row.event.title+' · '+row.event.date+' '+row.event.start+' – '+row.event.end:row.title+' · '+row.method+' · '+cash(row.amount)
+ const summary=row.event?row.event.title+' · '+row.event.date+' '+C.span(row.event,' – '):row.title+' · '+row.method+' · '+cash(row.amount)
  show(label,`<form id="decisionForm">${input('kind',kind,'hidden')}${input('id',id,'hidden')}${input('decision',decision,'hidden')}<p class="note">${h(row.name)} · ${h(summary)}</p>
  ${decision==='rejected'?field('退回原因','<textarea name="reason" maxlength="150" required autofocus rows="3" placeholder="請說明需要補充或修正的內容。"></textarea>'):row.event?'<p>核准後，這個時段將保留給該活動。</p>':'<p>請先核對實際收到的款項。確認後會更新收款紀錄。</p>'}
  <button class="btn primary wide">${label}</button></form>`)
@@ -448,9 +449,17 @@ function render(){
 function goto(p,d=day()){
  page=p;focus=d;month=d.slice(0,7);filter='全部';showSearch=false;more=false;q='';close();render();scrollTo(0,0)
 }
-function timeField(key,label,value='',optional=false){
+// Closing times run to 24:00, which is stored as 00:00 of the next day.
+function timeField(key,label,value='',optional=false,closing=false){
  const times=Array.from({length:144},(_,i)=>String(Math.floor(i/6)).padStart(2,'0')+':'+String((i%6)*10).padStart(2,'0'))
- return field(label,`<select name="${key}" ${optional?'':'required'}>${optional?'<option value="">依活動時間</option>':''}${value&&!times.includes(value)?'<option selected disabled>請重選</option>':''}${opts(times,value)}</select>`)
+ if(closing)times.push(times.shift())
+ return field(label,`<select name="${key}" ${optional?'':'required'}>${optional?'<option value="">依活動時間</option>':''}${value&&!times.includes(value)?'<option selected disabled>請重選</option>':''}${times.map(t=>`<option value="${t}" ${t===value?'selected':''}>${closing&&t==='00:00'?'24:00':t}</option>`).join('')}</select>`)
+}
+function spanNote({date,start,end}){
+ if(!C.validDate(date)||!start||!end)return ''
+ if(start===end&&end!=='00:00')return '開始與結束時間不能相同。'
+ const at=t=>Number(t.slice(0,2))*60+Number(t.slice(3)),late=end<=start,length=at(end)-at(start)+(late?1440:0)
+ return (end==='00:00'?'當天 24:00 結束，':late?'跨日活動，'+dateText(plus(date,1))+' '+end+' 結束，':'')+'共 '+[Math.floor(length/60)&&Math.floor(length/60)+' 小時',length%60&&length%60+' 分鐘'].filter(Boolean).join(' ')+'。'
 }
 function edit(code='',proposed=null){
  const e=event(code)||proposed||{code:'',date:focus,start:'19:00',end:'22:00',title:'',fee:C.defaultFee,art:0,cap:6}
@@ -460,7 +469,8 @@ function edit(code='',proposed=null){
  ${field('活動名稱',input('title',e.title,'text','required maxlength="40" autofocus placeholder="週末推理桌遊團"'),'fullrow')}
  <fieldset class="fullrow"><legend>活動封面</legend><div class="covers">${['寶石','鐘樓','派對','城堡'].map((label,i)=>`<label><input type="radio" name="art" value="${i}" ${i===e.art?'checked':''} aria-label="${label}">${art(i)}</label>`).join('')}</div></fieldset>
  ${field('活動日期',input('date',e.date,'date','required'))}${field('場地','<span class="nameplate">'+ic('pin',17)+C.venue+'</span>')}
- ${timeField('start','開始時間',e.start)}${timeField('end','結束時間',e.end)}
+ ${timeField('start','開始時間',e.start)}${timeField('end','結束時間',e.end,false,true)}
+ <p class="hint fullrow" id="spanNote" role="status">${spanNote(e)}</p>
  ${field('人數上限',input('cap',e.cap,'number','min="1" max="100" required'))}${field('每人入場費（元）',input('fee',(db.admin||code?e.fee:C.defaultFee)/100,'number','min="0" step="1" required'+(db.admin?'':' readonly')))}
  ${field('活動說明',input('note',e.note,'text','maxlength="220" placeholder="教學、集合時間等（選填）"'),'fullrow')}
  ${db.caps.publish?`<label class="check fullrow"><input name="closed" type="checkbox" ${e.closed?'checked':''}>暫停開放報名</label>`:''}
@@ -471,7 +481,7 @@ function whoLabel(){
  return `<div class="nameplate fullrow">${me?.kind==='line'||me?.kind==='sim'?ic('line',24):ic('user')}<b>${h(me?.name)}</b> <small>${me?.kind==='line'?'LINE 已連結':me?.kind==='sim'?'模擬 LINE 名稱':'會員名稱'}</small></div>`
 }
 function arriveFields(p={}){
- return timeField('arrival','預計到達',p.arrival,true)+timeField('departure','預計離開',p.departure,true)+field('備註（選填，僅本人與活動管理者可見）',`<textarea name="memo" rows="2" maxlength="180" placeholder="例如：會晚到，請先開始。">${h(p.memo||'')}</textarea>`,'fullrow')
+ return timeField('arrival','預計到達',p.arrival,true)+timeField('departure','預計離開',p.departure,true,true)+field('備註（選填，僅本人與活動管理者可見）',`<textarea name="memo" rows="2" maxlength="180" placeholder="例如：會晚到，請先開始。">${h(p.memo||'')}</textarea>`,'fullrow')
 }
 function detail(code){
  const e=event(code)
@@ -483,7 +493,7 @@ function detail(code){
  ${mine&&!mine.paid&&!mine.waiting&&status(e)!=='已結束'?btn('leave:'+code,'取消報名','','link danger wide'):''}`:pendingWait?'':'<p>目前無法報名。</p>'
  const waitInfo=pendingWait?`<div class="note">已加入候補 · 第 ${e.waitPosition} 順位 · 共 ${C.party(pendingWait)} 人 ${btn('leaveWaitlist:'+code,'取消候補','','link danger')}</div>`:''
  const waitManager=manage?`<div class="split divider"><h3>候補名單</h3><b>${e.waitCount||0} 組</b></div>${(e.waitlist||[]).map((p,i)=>`<div class="payrow"><div class="pname"><b>${i+1}. ${h(p.name)}</b><small>共 ${C.party(p)} 人</small></div>${btn('waitUp:'+code+':'+p.id,'↑','','outline small')}${btn('waitDown:'+code+':'+p.id,'↓','','outline small')}${btn('waitApprove:'+code+':'+p.id,'核准','','primary small',C.seats(e)+C.party(p)>e.cap?'disabled':'')}${ib('waitRemove:'+code+':'+p.id,'close','移除候補')}</div>`).join('')||'<p class="hint">目前無候補。</p>'}`:''
- show('活動詳情 <span class="quiet">#'+e.code+'</span>',`<div class="dlhead">${art(e.art)}<div><h2>${h(e.title)}</h2><p>${dateText(e.date)} ${e.start} – ${e.end}</p><p>${C.venue} · ${cash(e.fee)} / 人</p>${badge(e)}</div></div>
+ show('活動詳情 <span class="quiet">#'+e.code+'</span>',`<div class="dlhead">${art(e.art)}<div><h2>${h(e.title)}</h2><p>${dateText(e.date)} ${C.span(e,' – ')}</p><p>${C.venue} · ${cash(e.fee)} / 人</p>${badge(e)}</div></div>
  ${e.note?`<p class="note">${h(e.note)}</p>`:''}
  ${manage?`<div class="inline tools">${btn('edit:'+code,'編輯','edit','outline small')}${db.admin?btn('share:'+code,'分享活動','share','outline small'):''}${raw&&mode==='demo'?btn('askjoin:'+code,'模擬參加','line','outline small'):''}</div>`:''}
  <div class="split divider"><h3>${manage?'報名名單':mine?'已報名':'參加活動'}</h3><b>${C.seats(e)} / ${e.cap} 人</b></div>
@@ -861,6 +871,7 @@ document.addEventListener('click',ev=>{
 })
 document.addEventListener('submit',ev=>{ev.preventDefault();guard(()=>submit(ev.target,ev.submitter))})
 document.addEventListener('input',ev=>{if(ev.target.id==='query'){q=ev.target.value;$('#events').innerHTML=homeList()}})
+document.addEventListener('change',ev=>{const f=ev.target.form;if(f?.id==='eventform')$('#spanNote').textContent=spanNote({date:f.elements.date.value,start:f.elements.start.value,end:f.elements.end.value})})
 document.addEventListener('change',ev=>{if(ev.target.matches('[data-pick]'))syncPicks(ev.target.form)})
 document.addEventListener('change',ev=>guard(async()=>{
  const el=ev.target,v=el.value

@@ -871,3 +871,49 @@ test('HTTP wishes use the signed-in member and hide other names',async()=>{
  assert.equal((await call(env,grant,b,invite)).status,400)
  assert.equal((await call(env,grant,host,'',true)).data.wishes[0].state,'granted')
 })
+
+test('events can run past midnight',()=>{
+ const s=c.fresh(),d=c.plus(c.day(),3),next=c.plus(d,1),late={...event,cap:9,date:d,start:'19:00',end:'02:00'}
+ const save=e=>c.apply(s,{type:'save',event:{...event,cap:9,...e}},'',true),code=save(late),e=s.events[0]
+ assert.equal(c.ends(e),next+' 02:00');assert.equal(c.status(e),'報名中')
+ assert.match(c.info(e),/19:00–隔日 02:00/)
+ // The venue stays taken until the event really ends.
+ assert.throws(()=>save({date:next,start:'01:00',end:'05:00'}),/重疊/)
+ assert.throws(()=>save({date:d,start:'23:00',end:'23:30'}),/重疊/)
+ save({date:next,start:'02:00',end:'05:00'});save({date:d,start:'14:00',end:'19:00'})
+ assert.throws(()=>save({date:c.plus(d,-1),start:'20:00',end:'15:00'}),/重疊/)
+ assert.throws(()=>save({date:c.plus(d,5),start:'19:00',end:'19:00'}),/不能相同/)
+ assert.deepEqual(c.during(s.events,next).map(x=>x.start).sort(),['02:00','19:00'])
+ assert.match(c.bot(s,'時段 '+next,'a'),/前日 19:00–02:00/)
+ // Midnight itself leaves the next day free.
+ const m=c.plus(d,8);save({date:m,start:'19:00',end:'00:00'})
+ assert.equal(c.during(s.events,c.plus(m,1)).length,0);save({date:c.plus(m,1),start:'00:00',end:'03:00'})
+ // Arrival and departure may fall on either day.
+ const go=(arrival,departure)=>c.join({...e,people:[],waitlist:[]},'小晴','u',false,{arrival,departure})
+ for(const [a,b] of [['',''],['18:30','23:00'],['23:00','01:00'],['00:30',''],['','02:30'],['00:10','01:50']])go(a,b)
+ for(const [a,b] of [['01:00','23:00'],['02:00',''],['','19:00'],['01:00','00:30']])assert.throws(()=>go(a,b),/時間/)
+ assert.equal(s.events[0].code,code)
+})
+test('an overnight event ends the next day, not on its start date',()=>{
+ const RealDate=Date,at=iso=>{globalThis.Date=class extends RealDate{constructor(...a){a.length?super(...a):super(iso)}static now(){return RealDate.parse(iso)}}}
+ const e={...event,cap:5,people:[],date:'2027-01-31',start:'19:00',end:'02:00'}
+ try{
+  at('2027-01-31T17:30:00Z');assert.equal(c.day(),'2027-02-01');assert.equal(c.status(e),'報名中')
+  at('2027-01-31T18:00:00Z');assert.equal(c.status(e),'已結束')
+ }finally{globalThis.Date=RealDate}
+})
+
+test('24:00 closes the day and is stored as midnight',()=>{
+ const s=c.fresh(),d=c.plus(c.day(),4),save=e=>c.apply(s,{type:'save',event:{...event,cap:9,date:d,...e}},'',true)
+ // A whole day, chosen as 00:00 to 24:00.
+ save({start:'00:00',end:'00:00'});const e=s.events[0]
+ assert.equal(c.ends(e),c.plus(d,1)+' 00:00')
+ assert.throws(()=>save({start:'12:00',end:'13:00'}),/重疊/)
+ save({date:c.plus(d,1),start:'00:00',end:'01:00'});save({date:c.plus(d,-1),start:'22:00',end:'00:00'})
+ const go=(t,arrival,departure)=>c.join({...t,people:[],waitlist:[]},'小晴','u',false,{arrival,departure})
+ go(e,'00:00','12:00');go(e,'20:00','00:00');go(e,'','00:00')
+ go({...e,start:'14:00',end:'18:00'},'15:00','00:00');go({...e,start:'19:00',end:'02:00'},'20:00','00:00')
+ c.register(s,'sim-9','小測','sim')
+ c.bot(s,'開團 '+c.plus(d,6)+' 19:00 24:00 6 100 午夜團','sim-9')
+ assert.equal(s.proposals[0].event.end,'00:00')
+})

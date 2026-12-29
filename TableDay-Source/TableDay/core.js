@@ -16,7 +16,16 @@ function tableDay(){
   const norm=s=>s.normalize('NFKC').replace(/\s/g,'').toLowerCase()
   const party=p=>1+(p.extra||0)
   const seats=e=>e.headcount??e.people.reduce((n,p)=>n+party(p),0)
-  const status=e=>e.cancelled?'已取消':e.date+' '+e.end<=day()+' '+clock()?'已結束':seats(e)>=e.cap?'已額滿':e.closed?'已截止':'報名中'
+  // An end time not after the start means the event finishes the next day. Pickers show midnight as 24:00;
+  // it is stored as 00:00, so 00:00 to 00:00 is one whole day.
+  const overnight=e=>e.end<=e.start
+  const midnight=t=>t==='24:00'?'00:00':t
+  const begins=e=>e.date+' '+e.start
+  const ends=e=>(overnight(e)?plus(e.date,1):e.date)+' '+e.end
+  // Events using the venue on a day, including one that began the evening before.
+  const during=(list,d)=>list.filter(e=>e.date===d||e.date<d&&ends(e)>d+' 00:00')
+  const span=(e,sep='–',d=e.date)=>(e.date<d?'前日 ':'')+e.start+sep+(overnight(e)&&e.date===d?'隔日 ':'')+e.end
+  const status=e=>e.cancelled?'已取消':ends(e)<=day()+' '+clock()?'已結束':seats(e)>=e.cap?'已額滿':e.closed?'已截止':'報名中'
   const sorted=list=>[...list].sort((a,b)=>(a.date+a.start).localeCompare(b.date+b.start))
   const names=['小宇','阿哲','米米','小安','可可','祐廷','小花','阿傑','大頭','阿布','欣怡','小杰']
   const venue='信義桌遊小屋',roles={member:'一般玩家',super:'超級玩家',owner:'大師玩家'},defaultFee=10000
@@ -149,8 +158,10 @@ function tableDay(){
   function attendance(data,e){
     const arrival=data.arrival||'',departure=data.departure||'',memo=clean(data.memo??'',180,true)
     if((arrival&&!timeOK(arrival))||(departure&&!timeOK(departure)))fail('到離時間請選擇 10 分鐘的整數倍。')
-    if((arrival||e.start)>=(departure||e.end))fail('離開時間需晚於到達時間，且須與活動時段相交。')
-    if((arrival&&arrival>=e.end)||(departure&&departure<=e.start))fail('到離時間需與活動時段相交。')
+    const late=overnight(e),start='0'+e.start,end=(late?'1':'0')+e.end
+    const from=arrival?(late&&arrival<e.start&&arrival<=e.end?'1':'0')+arrival:start,to=departure?(departure==='00:00'||late&&departure<e.start?'1':'0')+departure:end
+    if(from>=to)fail('離開時間需晚於到達時間，且須與活動時段相交。')
+    if(from>=end||to<=start)fail('到離時間需與活動時段相交。')
     return {arrival,departure,memo}
   }
   function join(e,name,user,admin=false,data={}){
@@ -165,12 +176,12 @@ function tableDay(){
     return '已加入 '+name+(extra?' 和 '+extra+' 位同行者':'')+'，應付 '+cash((1+extra)*e.fee)+'。目前 '+seats(e)+'/'+e.cap+' 人。'
   }
   const eventBy=(s,code)=>s.events.find(e=>e.code===code&&!e.cancelled)||fail('找不到活動，輸入「活動」查看編號。')
-  const info=e=>'#'+e.code+' '+e.title+'\n'+dateText(e.date)+' '+e.start+'–'+e.end+' · '+venue+'\n'+seats(e)+'/'+e.cap+' 人 · '+cash(e.fee)+'/人 · '+status(e)
+  const info=e=>'#'+e.code+' '+e.title+'\n'+dateText(e.date)+' '+span(e)+' · '+venue+'\n'+seats(e)+'/'+e.cap+' 人 · '+cash(e.fee)+'/人 · '+status(e)
   function conflict(s,e){
-    return s.events.find(t=>!t.cancelled&&t.code!==e.code&&t.date===e.date&&e.start<t.end&&t.start<e.end)
+    return s.events.find(t=>!t.cancelled&&t.code!==e.code&&begins(e)<ends(t)&&begins(t)<ends(e))
   }
   function validEvent(s,data,old=null){
-    if(!data||!validDate(data.date)||!timeOK(data.start)||!timeOK(data.end)||data.start>=data.end)fail('起訖時間需為 10 分鐘間隔且結束晚於開始。')
+    if(!data||!validDate(data.date)||!timeOK(data.start)||!timeOK(data.end)||data.start===data.end&&data.end!=='00:00')fail('起訖時間需為 10 分鐘間隔，且開始與結束不能相同。')
     if(old?.date!==data.date)openMonth(s,data.date)
     const e={title:clean(data.title,40),place:venue,date:data.date,start:data.start,end:data.end,art:num(data.art,0,3),cap:num(data.cap,1,100),fee:num(data.fee,0,10000000),note:clean(data.note||'',220,true),closed:!!old&&!!data.closed}
     if(old)e.code=old.code
@@ -363,7 +374,7 @@ function tableDay(){
       if(a.decision==='approved'){
         if(isEvent){
           const e=validEvent(s,item.event)
-          if(e.date+' '+e.end<=now())fail('活動時間已過，請退回改期。')
+          if(ends(e)<=now())fail('活動時間已過，請退回改期。')
           item.code=publish(s,e,me.id)
         }else settle(s,item)
       }
@@ -489,7 +500,7 @@ function tableDay(){
     if(a.type==='propose'){
       if(!me)me=register(s,user,a.name)
       const e=validEvent(s,{...a.event,fee:admin?a.event.fee:defaultFee})
-      if(e.date+' '+e.end<=now())fail('請選擇尚未結束的活動時段。')
+      if(ends(e)<=now())fail('請選擇尚未結束的活動時段。')
       if(s.proposals.some(p=>p.state==='pending'&&p.author===me.id&&p.event.date===e.date&&p.event.start===e.start&&p.event.end===e.end))fail('你已申請相同時段。')
       const proposal={id:uid(),author:me.id,name:me.name,event:e,state:'pending',sent:now()}
       s.proposals.unshift(proposal)
@@ -514,7 +525,7 @@ function tableDay(){
       const item=s.proposals.find(p=>p.id===a.id&&p.state==='pending')||fail('此開團需求已處理或不存在。')
       if(item.author===me.id)fail('不能承接自己的申請。')
       const e=validEvent(s,{...item.event,fee:admin?item.event.fee:defaultFee})
-      if(e.date+' '+e.end<=now())fail('活動時間已過，請重新申請。')
+      if(ends(e)<=now())fail('活動時間已過，請重新申請。')
       item.code=publish(s,e,me.id)
       Object.assign(item,{state:'approved',decided:now(),reviewer:me.name,reviewerId:me.id,reason:'已承接開團'})
       return item.code
@@ -524,7 +535,7 @@ function tableDay(){
       const old=a.event?.code?eventBy(s,a.event.code):null
       if(old&&!canManage(me,old))fail('只能管理自己發起的活動。')
       const e=validEvent(s,{...a.event,fee:admin?a.event.fee:old?.fee??defaultFee},old)
-      if(!old&&e.date+' '+e.end<=now()&&!admin)fail('請選擇尚未結束的活動時段。')
+      if(!old&&ends(e)<=now()&&!admin)fail('請選擇尚未結束的活動時段。')
       if(old){Object.assign(old,e);return old.code}
       return publish(s,{...e,closed:!!a.event.closed},me.id)
     }
@@ -725,7 +736,7 @@ function tableDay(){
     if(cmd==='時段'||cmd==='場地'||/^(今天|明天)(有什麼活動|有空嗎|有活動嗎|有什麼團|有開團嗎)$/.test(text)){
       const d=dOf(/^(今天|明天)/.test(text)?text.slice(0,2):n)
       if(!validDate(d))fail('請輸入「時段 YYYY-MM-DD」或「時段 明天」。')
-      return dateText(d)+' · '+venue+'\n'+(list.filter(e=>e.date===d).map(e=>'#'+e.code+' '+e.start+'–'+e.end+'　'+e.title+'（'+seats(e)+'/'+e.cap+'）').join('\n')||'目前沒有活動。')
+      return dateText(d)+' · '+venue+'\n'+(during(list,d).map(e=>'#'+e.code+' '+span(e,'–',d)+'　'+e.title+'（'+seats(e)+'/'+e.cap+'）').join('\n')||'目前沒有活動。')
     }
     if(cmd==='同行'){
       if(!/^\+?\d{1,2}$/.test(tail))fail('請輸入「同行 102 +2」，數字為額外同行人數。')
@@ -736,7 +747,7 @@ function tableDay(){
       const companions=tail.match(/^\+(\d+)(?: |$)/)
       const note=companions?tail.slice(companions[0].length):tail
       const extra=note.match(/^(\d\d:\d\d|-) (\d\d:\d\d|-)(?: (.*))?$/)
-      const data=extra?{arrival:extra[1]==='-'?'':extra[1],departure:extra[2]==='-'?'':extra[2],memo:extra[3]||''}:{memo:note}
+      const data=extra?{arrival:extra[1]==='-'?'':extra[1],departure:extra[2]==='-'?'':midnight(extra[2]),memo:extra[3]||''}:{memo:note}
       if(cmd==='備註'||cmd==='到離'){
         if(!extra&&cmd==='到離')fail('請輸入「到離 編號 19:10 21:50 備註」。')
         if(!extra){
@@ -764,7 +775,7 @@ function tableDay(){
     if(cmd==='取消'||cmd==='-1')return dispatch({type:'leave',code:n})
     if(text==='我的活動'||text==='我的報名')return list.filter(e=>e.people.some(p=>p.user===user)).map(e=>{
       const p=e.people.find(x=>x.user===user)
-      return info(e)+'\n本人與同行共 '+party(p)+' 人，預計 '+(p.arrival||e.start)+' – '+(p.departure||e.end)+(p.memo?' · '+p.memo:'')
+      return info(e)+'\n本人與同行共 '+party(p)+' 人，預計 '+(p.arrival||e.start)+' – '+((p.departure||e.end)==='00:00'||overnight(e)&&(p.departure||e.end)<e.start?'隔日 ':'')+(p.departure||e.end)+(p.memo?' · '+p.memo:'')
     }).join('\n\n')||'還沒有報名的活動。'
     if(/^(我的|查|看|查看)?(費用|帳單|賬單|帳款|應付金額)$/.test(text)||/^(我)?(還)?(欠|要付|要繳|要給|需付)多少(錢|元)?$/.test(text)){
       const open=v.bills.filter(b=>!b.paid),total=arr=>cash(arr.reduce((a,b)=>a+b.amount,0))
@@ -792,8 +803,9 @@ function tableDay(){
       const m=tail.match(/^(\d\d:\d\d) (\d\d:\d\d) (\d+) (\d+) (.+)$/)
       if(!m||!n)return '請輸入「開團 日期 開始 結束 人數 每人費用 名稱」，例如\n開團 '+plus(day(),3)+' 19:00 22:00 6 100 策略遊戲夜'
       const type=v.caps.publish?'save':'propose'
-      const id=dispatch({type,event:{date:dOf(n),start:m[1],end:m[2],cap:+m[3],fee:100*Number(m[4]),title:m[5],art:2}})
-      return type==='save'?'「'+m[5]+'」已發布 #'+id+'，開放報名。':'「'+m[5]+'」開團需求已送出，等待承接。'
+      const id=dispatch({type,event:{date:dOf(n),start:m[1],end:midnight(m[2]),cap:+m[3],fee:100*Number(m[4]),title:m[5],art:2}})
+      const late=m[2]<m[1]?'活動於隔日 '+m[2]+' 結束。':''
+      return (type==='save'?'「'+m[5]+'」已發布 #'+id+'，開放報名。':'「'+m[5]+'」開團需求已送出，等待承接。')+late
     }
     if(/^(收支|費用用途|收費明細|支出|收費管理|公帳|錢花在哪裡)(?: |$)/.test(text)){
       const report=monthReport(s,n||day().slice(0,7))
@@ -805,7 +817,7 @@ function tableDay(){
     if(text==='待審'||text==='待審核'){
       if(!v.caps.requests&&!v.caps.money)fail('目前是一般會員，可輸入「我的申請」查詢進度。')
       if(!queue(v).length)return '目前沒有待審核的申請。'
-      return queue(v).map(p=>'#'+ref(p.id)+' '+p.name+' · '+(p.event?p.event.title+'\n'+p.event.date+' '+p.event.start+'–'+p.event.end+' · '+p.event.cap+' 人 · '+cash(p.event.fee)+'/人\n'+p.event.note:p.date+' '+p.title+' '+p.kind+(p.count>1?'（共 '+p.count+' 人）':'')+' '+cash(p.amount)+'\n'+p.method+' '+p.memo)).join('\n\n').slice(0,4150)+(v.caps.events?'\n\n輸入「核准 申請編號」或「退回 申請編號 原因」。':'\n\n輸入「承接 申請編號」直接開團。')
+      return queue(v).map(p=>'#'+ref(p.id)+' '+p.name+' · '+(p.event?p.event.title+'\n'+p.event.date+' '+span(p.event)+' · '+p.event.cap+' 人 · '+cash(p.event.fee)+'/人\n'+p.event.note:p.date+' '+p.title+' '+p.kind+(p.count>1?'（共 '+p.count+' 人）':'')+' '+cash(p.amount)+'\n'+p.method+' '+p.memo)).join('\n\n').slice(0,4150)+(v.caps.events?'\n\n輸入「核准 申請編號」或「退回 申請編號 原因」。':'\n\n輸入「承接 申請編號」直接開團。')
     }
     if(['核准','退回'].includes(cmd)){
       const item=lookup(queue(v).map(x=>({...x,ref:x.id})),n)
@@ -842,5 +854,5 @@ function tableDay(){
     if(!admin)out.push(['申請開團','開團 教學'])
     return out.slice(0,13)
   }
-  return {wishLimit,payMethods,dinerAlias,suggestedMembers,defaultFee,canManage,seats,party,categories,monthReport,R,uid,fresh,demo,names,day,plus,clock,validDate,dateText,status,cash,apply,view,join,sorted,bot,addOrder,shares,bill,info,upgrade,roles,venue,actor,byId,register,rebind,dues,bills,paymentRecords,archivable,closeMonths,rights,queue,personas,seedProfiles,quick,conflict,ref,timeOK,stateName,lineEndpoint}
+  return {wishLimit,payMethods,dinerAlias,suggestedMembers,defaultFee,canManage,seats,party,categories,monthReport,R,uid,fresh,demo,names,day,plus,clock,validDate,dateText,status,cash,apply,view,join,sorted,bot,addOrder,shares,bill,info,upgrade,roles,venue,actor,byId,register,rebind,dues,bills,paymentRecords,archivable,closeMonths,rights,queue,personas,seedProfiles,quick,conflict,overnight,ends,during,span,ref,timeOK,stateName,lineEndpoint}
 }

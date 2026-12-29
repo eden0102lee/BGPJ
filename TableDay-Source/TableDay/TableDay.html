@@ -676,7 +676,16 @@ function tableDay(){
   const norm=s=>s.normalize('NFKC').replace(/\s/g,'').toLowerCase()
   const party=p=>1+(p.extra||0)
   const seats=e=>e.headcount??e.people.reduce((n,p)=>n+party(p),0)
-  const status=e=>e.cancelled?'已取消':e.date+' '+e.end<=day()+' '+clock()?'已結束':seats(e)>=e.cap?'已額滿':e.closed?'已截止':'報名中'
+  // An end time not after the start means the event finishes the next day. Pickers show midnight as 24:00;
+  // it is stored as 00:00, so 00:00 to 00:00 is one whole day.
+  const overnight=e=>e.end<=e.start
+  const midnight=t=>t==='24:00'?'00:00':t
+  const begins=e=>e.date+' '+e.start
+  const ends=e=>(overnight(e)?plus(e.date,1):e.date)+' '+e.end
+  // Events using the venue on a day, including one that began the evening before.
+  const during=(list,d)=>list.filter(e=>e.date===d||e.date<d&&ends(e)>d+' 00:00')
+  const span=(e,sep='–',d=e.date)=>(e.date<d?'前日 ':'')+e.start+sep+(overnight(e)&&e.date===d?'隔日 ':'')+e.end
+  const status=e=>e.cancelled?'已取消':ends(e)<=day()+' '+clock()?'已結束':seats(e)>=e.cap?'已額滿':e.closed?'已截止':'報名中'
   const sorted=list=>[...list].sort((a,b)=>(a.date+a.start).localeCompare(b.date+b.start))
   const names=['小宇','阿哲','米米','小安','可可','祐廷','小花','阿傑','大頭','阿布','欣怡','小杰']
   const venue='信義桌遊小屋',roles={member:'一般玩家',super:'超級玩家',owner:'大師玩家'},defaultFee=10000
@@ -809,8 +818,10 @@ function tableDay(){
   function attendance(data,e){
     const arrival=data.arrival||'',departure=data.departure||'',memo=clean(data.memo??'',180,true)
     if((arrival&&!timeOK(arrival))||(departure&&!timeOK(departure)))fail('到離時間請選擇 10 分鐘的整數倍。')
-    if((arrival||e.start)>=(departure||e.end))fail('離開時間需晚於到達時間，且須與活動時段相交。')
-    if((arrival&&arrival>=e.end)||(departure&&departure<=e.start))fail('到離時間需與活動時段相交。')
+    const late=overnight(e),start='0'+e.start,end=(late?'1':'0')+e.end
+    const from=arrival?(late&&arrival<e.start&&arrival<=e.end?'1':'0')+arrival:start,to=departure?(departure==='00:00'||late&&departure<e.start?'1':'0')+departure:end
+    if(from>=to)fail('離開時間需晚於到達時間，且須與活動時段相交。')
+    if(from>=end||to<=start)fail('到離時間需與活動時段相交。')
     return {arrival,departure,memo}
   }
   function join(e,name,user,admin=false,data={}){
@@ -825,12 +836,12 @@ function tableDay(){
     return '已加入 '+name+(extra?' 和 '+extra+' 位同行者':'')+'，應付 '+cash((1+extra)*e.fee)+'。目前 '+seats(e)+'/'+e.cap+' 人。'
   }
   const eventBy=(s,code)=>s.events.find(e=>e.code===code&&!e.cancelled)||fail('找不到活動，輸入「活動」查看編號。')
-  const info=e=>'#'+e.code+' '+e.title+'\n'+dateText(e.date)+' '+e.start+'–'+e.end+' · '+venue+'\n'+seats(e)+'/'+e.cap+' 人 · '+cash(e.fee)+'/人 · '+status(e)
+  const info=e=>'#'+e.code+' '+e.title+'\n'+dateText(e.date)+' '+span(e)+' · '+venue+'\n'+seats(e)+'/'+e.cap+' 人 · '+cash(e.fee)+'/人 · '+status(e)
   function conflict(s,e){
-    return s.events.find(t=>!t.cancelled&&t.code!==e.code&&t.date===e.date&&e.start<t.end&&t.start<e.end)
+    return s.events.find(t=>!t.cancelled&&t.code!==e.code&&begins(e)<ends(t)&&begins(t)<ends(e))
   }
   function validEvent(s,data,old=null){
-    if(!data||!validDate(data.date)||!timeOK(data.start)||!timeOK(data.end)||data.start>=data.end)fail('起訖時間需為 10 分鐘間隔且結束晚於開始。')
+    if(!data||!validDate(data.date)||!timeOK(data.start)||!timeOK(data.end)||data.start===data.end&&data.end!=='00:00')fail('起訖時間需為 10 分鐘間隔，且開始與結束不能相同。')
     if(old?.date!==data.date)openMonth(s,data.date)
     const e={title:clean(data.title,40),place:venue,date:data.date,start:data.start,end:data.end,art:num(data.art,0,3),cap:num(data.cap,1,100),fee:num(data.fee,0,10000000),note:clean(data.note||'',220,true),closed:!!old&&!!data.closed}
     if(old)e.code=old.code
@@ -1023,7 +1034,7 @@ function tableDay(){
       if(a.decision==='approved'){
         if(isEvent){
           const e=validEvent(s,item.event)
-          if(e.date+' '+e.end<=now())fail('活動時間已過，請退回改期。')
+          if(ends(e)<=now())fail('活動時間已過，請退回改期。')
           item.code=publish(s,e,me.id)
         }else settle(s,item)
       }
@@ -1149,7 +1160,7 @@ function tableDay(){
     if(a.type==='propose'){
       if(!me)me=register(s,user,a.name)
       const e=validEvent(s,{...a.event,fee:admin?a.event.fee:defaultFee})
-      if(e.date+' '+e.end<=now())fail('請選擇尚未結束的活動時段。')
+      if(ends(e)<=now())fail('請選擇尚未結束的活動時段。')
       if(s.proposals.some(p=>p.state==='pending'&&p.author===me.id&&p.event.date===e.date&&p.event.start===e.start&&p.event.end===e.end))fail('你已申請相同時段。')
       const proposal={id:uid(),author:me.id,name:me.name,event:e,state:'pending',sent:now()}
       s.proposals.unshift(proposal)
@@ -1174,7 +1185,7 @@ function tableDay(){
       const item=s.proposals.find(p=>p.id===a.id&&p.state==='pending')||fail('此開團需求已處理或不存在。')
       if(item.author===me.id)fail('不能承接自己的申請。')
       const e=validEvent(s,{...item.event,fee:admin?item.event.fee:defaultFee})
-      if(e.date+' '+e.end<=now())fail('活動時間已過，請重新申請。')
+      if(ends(e)<=now())fail('活動時間已過，請重新申請。')
       item.code=publish(s,e,me.id)
       Object.assign(item,{state:'approved',decided:now(),reviewer:me.name,reviewerId:me.id,reason:'已承接開團'})
       return item.code
@@ -1184,7 +1195,7 @@ function tableDay(){
       const old=a.event?.code?eventBy(s,a.event.code):null
       if(old&&!canManage(me,old))fail('只能管理自己發起的活動。')
       const e=validEvent(s,{...a.event,fee:admin?a.event.fee:old?.fee??defaultFee},old)
-      if(!old&&e.date+' '+e.end<=now()&&!admin)fail('請選擇尚未結束的活動時段。')
+      if(!old&&ends(e)<=now()&&!admin)fail('請選擇尚未結束的活動時段。')
       if(old){Object.assign(old,e);return old.code}
       return publish(s,{...e,closed:!!a.event.closed},me.id)
     }
@@ -1385,7 +1396,7 @@ function tableDay(){
     if(cmd==='時段'||cmd==='場地'||/^(今天|明天)(有什麼活動|有空嗎|有活動嗎|有什麼團|有開團嗎)$/.test(text)){
       const d=dOf(/^(今天|明天)/.test(text)?text.slice(0,2):n)
       if(!validDate(d))fail('請輸入「時段 YYYY-MM-DD」或「時段 明天」。')
-      return dateText(d)+' · '+venue+'\n'+(list.filter(e=>e.date===d).map(e=>'#'+e.code+' '+e.start+'–'+e.end+'　'+e.title+'（'+seats(e)+'/'+e.cap+'）').join('\n')||'目前沒有活動。')
+      return dateText(d)+' · '+venue+'\n'+(during(list,d).map(e=>'#'+e.code+' '+span(e,'–',d)+'　'+e.title+'（'+seats(e)+'/'+e.cap+'）').join('\n')||'目前沒有活動。')
     }
     if(cmd==='同行'){
       if(!/^\+?\d{1,2}$/.test(tail))fail('請輸入「同行 102 +2」，數字為額外同行人數。')
@@ -1396,7 +1407,7 @@ function tableDay(){
       const companions=tail.match(/^\+(\d+)(?: |$)/)
       const note=companions?tail.slice(companions[0].length):tail
       const extra=note.match(/^(\d\d:\d\d|-) (\d\d:\d\d|-)(?: (.*))?$/)
-      const data=extra?{arrival:extra[1]==='-'?'':extra[1],departure:extra[2]==='-'?'':extra[2],memo:extra[3]||''}:{memo:note}
+      const data=extra?{arrival:extra[1]==='-'?'':extra[1],departure:extra[2]==='-'?'':midnight(extra[2]),memo:extra[3]||''}:{memo:note}
       if(cmd==='備註'||cmd==='到離'){
         if(!extra&&cmd==='到離')fail('請輸入「到離 編號 19:10 21:50 備註」。')
         if(!extra){
@@ -1424,7 +1435,7 @@ function tableDay(){
     if(cmd==='取消'||cmd==='-1')return dispatch({type:'leave',code:n})
     if(text==='我的活動'||text==='我的報名')return list.filter(e=>e.people.some(p=>p.user===user)).map(e=>{
       const p=e.people.find(x=>x.user===user)
-      return info(e)+'\n本人與同行共 '+party(p)+' 人，預計 '+(p.arrival||e.start)+' – '+(p.departure||e.end)+(p.memo?' · '+p.memo:'')
+      return info(e)+'\n本人與同行共 '+party(p)+' 人，預計 '+(p.arrival||e.start)+' – '+((p.departure||e.end)==='00:00'||overnight(e)&&(p.departure||e.end)<e.start?'隔日 ':'')+(p.departure||e.end)+(p.memo?' · '+p.memo:'')
     }).join('\n\n')||'還沒有報名的活動。'
     if(/^(我的|查|看|查看)?(費用|帳單|賬單|帳款|應付金額)$/.test(text)||/^(我)?(還)?(欠|要付|要繳|要給|需付)多少(錢|元)?$/.test(text)){
       const open=v.bills.filter(b=>!b.paid),total=arr=>cash(arr.reduce((a,b)=>a+b.amount,0))
@@ -1452,8 +1463,9 @@ function tableDay(){
       const m=tail.match(/^(\d\d:\d\d) (\d\d:\d\d) (\d+) (\d+) (.+)$/)
       if(!m||!n)return '請輸入「開團 日期 開始 結束 人數 每人費用 名稱」，例如\n開團 '+plus(day(),3)+' 19:00 22:00 6 100 策略遊戲夜'
       const type=v.caps.publish?'save':'propose'
-      const id=dispatch({type,event:{date:dOf(n),start:m[1],end:m[2],cap:+m[3],fee:100*Number(m[4]),title:m[5],art:2}})
-      return type==='save'?'「'+m[5]+'」已發布 #'+id+'，開放報名。':'「'+m[5]+'」開團需求已送出，等待承接。'
+      const id=dispatch({type,event:{date:dOf(n),start:m[1],end:midnight(m[2]),cap:+m[3],fee:100*Number(m[4]),title:m[5],art:2}})
+      const late=m[2]<m[1]?'活動於隔日 '+m[2]+' 結束。':''
+      return (type==='save'?'「'+m[5]+'」已發布 #'+id+'，開放報名。':'「'+m[5]+'」開團需求已送出，等待承接。')+late
     }
     if(/^(收支|費用用途|收費明細|支出|收費管理|公帳|錢花在哪裡)(?: |$)/.test(text)){
       const report=monthReport(s,n||day().slice(0,7))
@@ -1465,7 +1477,7 @@ function tableDay(){
     if(text==='待審'||text==='待審核'){
       if(!v.caps.requests&&!v.caps.money)fail('目前是一般會員，可輸入「我的申請」查詢進度。')
       if(!queue(v).length)return '目前沒有待審核的申請。'
-      return queue(v).map(p=>'#'+ref(p.id)+' '+p.name+' · '+(p.event?p.event.title+'\n'+p.event.date+' '+p.event.start+'–'+p.event.end+' · '+p.event.cap+' 人 · '+cash(p.event.fee)+'/人\n'+p.event.note:p.date+' '+p.title+' '+p.kind+(p.count>1?'（共 '+p.count+' 人）':'')+' '+cash(p.amount)+'\n'+p.method+' '+p.memo)).join('\n\n').slice(0,4150)+(v.caps.events?'\n\n輸入「核准 申請編號」或「退回 申請編號 原因」。':'\n\n輸入「承接 申請編號」直接開團。')
+      return queue(v).map(p=>'#'+ref(p.id)+' '+p.name+' · '+(p.event?p.event.title+'\n'+p.event.date+' '+span(p.event)+' · '+p.event.cap+' 人 · '+cash(p.event.fee)+'/人\n'+p.event.note:p.date+' '+p.title+' '+p.kind+(p.count>1?'（共 '+p.count+' 人）':'')+' '+cash(p.amount)+'\n'+p.method+' '+p.memo)).join('\n\n').slice(0,4150)+(v.caps.events?'\n\n輸入「核准 申請編號」或「退回 申請編號 原因」。':'\n\n輸入「承接 申請編號」直接開團。')
     }
     if(['核准','退回'].includes(cmd)){
       const item=lookup(queue(v).map(x=>({...x,ref:x.id})),n)
@@ -1502,7 +1514,7 @@ function tableDay(){
     if(!admin)out.push(['申請開團','開團 教學'])
     return out.slice(0,13)
   }
-  return {wishLimit,payMethods,dinerAlias,suggestedMembers,defaultFee,canManage,seats,party,categories,monthReport,R,uid,fresh,demo,names,day,plus,clock,validDate,dateText,status,cash,apply,view,join,sorted,bot,addOrder,shares,bill,info,upgrade,roles,venue,actor,byId,register,rebind,dues,bills,paymentRecords,archivable,closeMonths,rights,queue,personas,seedProfiles,quick,conflict,ref,timeOK,stateName,lineEndpoint}
+  return {wishLimit,payMethods,dinerAlias,suggestedMembers,defaultFee,canManage,seats,party,categories,monthReport,R,uid,fresh,demo,names,day,plus,clock,validDate,dateText,status,cash,apply,view,join,sorted,bot,addOrder,shares,bill,info,upgrade,roles,venue,actor,byId,register,rebind,dues,bills,paymentRecords,archivable,closeMonths,rights,queue,personas,seedProfiles,quick,conflict,overnight,ends,during,span,ref,timeOK,stateName,lineEndpoint}
 }
 
 const icons={
@@ -1703,7 +1715,7 @@ const order=id=>db.orders.find(o=>o.id===id)
 function badge(e){const t=status(e);return `<span class="tag ${t==='報名中'?'open':t==='已額滿'?'full':''}">${t}</span>`}
 function card(e){
   const mine=e.people.find(x=>x.mine)
-  return `<article class="event" data-act="detail:${e.code}"><div class="cover">${art(e.art)}</div><div class="event-body"><div class="event-title"><h3>${h(e.title)}</h3>${badge(e)}</div><div class="meta">${ic('calendar',17)}<span>${e.date===day()?'今天，':e.date===plus(day(),1)?'明天，':''}${dateText(e.date)}<span class="gap"></span>${e.start} – ${e.end}</span></div><div class="meta">${ic('pin',17)}${h(e.place)}<span class="pipe"></span>${ic('coin',17)}${e.fee?cash(e.fee)+' / 人':'免費'}</div><div class="people"><div class="stack">${e.people.slice(0,4).map((p,i)=>avatar(p.name,i+(+e.code%3))).join('')}${C.seats(e)>Math.min(4,e.people.length)?`<span>+${C.seats(e)-Math.min(4,e.people.length)}</span>`:''}</div><span><b>${C.seats(e)}</b> / ${e.cap} 人</span></div></div>${btn((!db.admin&&!mine&&status(e)==='報名中'?'participate:':'detail:')+e.code,e.manage?'管理活動':mine?'我的報名':e.waitPosition?'候補中':status(e)==='報名中'?'參加':'活動詳情','','outline manage')}</article>`
+  return `<article class="event" data-act="detail:${e.code}"><div class="cover">${art(e.art)}</div><div class="event-body"><div class="event-title"><h3>${h(e.title)}</h3>${badge(e)}</div><div class="meta">${ic('calendar',17)}<span>${e.date===day()?'今天，':e.date===plus(day(),1)?'明天，':e.date<day()&&status(e)!=='已結束'?'進行中，':''}${dateText(e.date)}<span class="gap"></span>${C.span(e,' – ')}</span></div><div class="meta">${ic('pin',17)}${h(e.place)}<span class="pipe"></span>${ic('coin',17)}${e.fee?cash(e.fee)+' / 人':'免費'}</div><div class="people"><div class="stack">${e.people.slice(0,4).map((p,i)=>avatar(p.name,i+(+e.code%3))).join('')}${C.seats(e)>Math.min(4,e.people.length)?`<span>+${C.seats(e)-Math.min(4,e.people.length)}</span>`:''}</div><span><b>${C.seats(e)}</b> / ${e.cap} 人</span></div></div>${btn((!db.admin&&!mine&&status(e)==='報名中'?'participate:':'detail:')+e.code,e.manage?'管理活動':mine?'我的報名':e.waitPosition?'候補中':status(e)==='報名中'?'參加':'活動詳情','','outline manage')}</article>`
 }
 function calendar(){
   const d=month+'-01',first=new Date(d).getUTCDay(),t=new Date(d),num=new Date(Date.UTC(t.getUTCFullYear(),t.getUTCMonth()+1,0)).getUTCDate()
@@ -1714,7 +1726,7 @@ function calendar(){
   return `<section class="panel calendar"><div class="split"><h3>${t.getUTCFullYear()} 年 ${t.getUTCMonth()+1} 月</h3><div class="inline tiny">${ib('month:-1','left','上個月')}${btn('today','今天','','todaybtn')}${ib('month:1','right','下個月')}</div></div><div class="grid7 week">${[...'日一二三四五六'].map(d=>'<span>'+d+'</span>').join('')}</div><div class="grid7">${cells}</div><div class="legend"><span><em></em>有活動</span><span><em class="gold"></em>已額滿</span></div></section>`
 }
 function homeList(){
-  const es=sorted(db.events).filter(e=>!e.cancelled&&(filter==='已結束'?status(e)==='已結束':filter==='全部'?e.date>=day():filter==='已報名'?e.people.some(p=>p.mine):status(e)===filter)).filter(e=>(e.title+' '+e.place+' '+e.code+' '+e.date).toLowerCase().includes(q.toLowerCase()))
+  const es=sorted(db.events).filter(e=>!e.cancelled&&(filter==='已結束'?status(e)==='已結束':filter==='全部'?e.date>=day()||status(e)!=='已結束':filter==='已報名'?e.people.some(p=>p.mine):status(e)===filter)).filter(e=>(e.title+' '+e.place+' '+e.code+' '+e.date).toLowerCase().includes(q.toLowerCase()))
   return es.length?es.slice(0,more?9999:6).map(card).join('')+(es.length>6&&!more?btn('more','查看更多活動','','soft wide'):''):empty('目前沒有符合的活動','calendar',db.caps.publish?btn('new','新增活動','plus','primary'):'')
 }
 function home(){
@@ -1737,12 +1749,13 @@ function datePicker(){
  return `<div class="datepick inline">${ib('shift:-1','left','前一天')}${input('focus',focus,'date','aria-label="日期" id="focus"')}${ib('shift:1','right','後一天')}${btn('today','今天','','outline')}</div>`
 }
 function schedule(){
-  const events=onDay(focus)
+  const events=sorted(C.during(db.events.filter(e=>!e.cancelled),focus))
   const places=[C.venue]
   return head('場地時段',C.venue+' · 顯示已發布的活動。',btn('new',db.caps.publish?'新增活動':'申請開團','plus','primary'))+`<div class="columns schedule"><section class="panel"><div class="split schedule-date"><h3>${dayHeader(focus)}</h3>${datePicker()}</div><div class="ruler">${['00','04','08','12','16','20','24'].map(t=>'<span>'+t+'</span>').join('')}</div>${places.map(p=>{
     const list=events.filter(e=>e.place===p)
     const minute=t=>Number(t.slice(0,2))*60+Number(t.slice(3))
-    return `<section class="room"><div class="split"><h3>${h(p)}</h3><span class="quiet">${list.length?'已安排 '+list.length+' 場':'全天空閒'}</span></div><div class="track">${list.map(e=>`<button class="slot" data-act="detail:${e.code}" aria-label="${h(e.title)}" style="left:${minute(e.start)/14.4}%;width:${(minute(e.end)-minute(e.start))/14.4}%"></button>`).join('')}</div>${list.map(e=>`<button class="slotevent" data-act="detail:${e.code}"><b>${e.start} – ${e.end}</b> ${h(e.title)} ${badge(e)}</button>`).join('')}${btn('new',db.caps.publish?'在小屋開團':'申請使用小屋','plus','link')}</section>`
+    const from=e=>e.date<focus?0:minute(e.start),to=e=>C.overnight(e)&&e.date===focus?1440:minute(e.end)
+    return `<section class="room"><div class="split"><h3>${h(p)}</h3><span class="quiet">${list.length?'已安排 '+list.length+' 場':'全天空閒'}</span></div><div class="track">${list.map(e=>`<button class="slot" data-act="detail:${e.code}" aria-label="${h(e.title)}" style="left:${from(e)/14.4}%;width:${(to(e)-from(e))/14.4}%"></button>`).join('')}</div>${list.map(e=>`<button class="slotevent" data-act="detail:${e.code}"><b>${C.span(e,' – ',focus)}</b> ${h(e.title)} ${badge(e)}</button>`).join('')}${btn('new',db.caps.publish?'在小屋開團':'申請使用小屋','plus','link')}</section>`
   }).join('')}</section><aside>${calendar()}<div class="tip">${ic('info')}<p>小屋採整間預約，時間以 10 分鐘為單位。綠色時段已預約，待審活動不占時段。</p></div></aside></div>`
 }
 function payRow(e,p,remove=false){
@@ -1768,7 +1781,7 @@ function payments(){
  <section class="panel"><div class="split"><h3>各場入場費</h3><small>實收 / 應收</small></div>${r.income.map(x=>`<div class="ledgerrow"><div><b>${h(x.title)}</b><small>${x.date} · ${x.count} 人 · 每人 ${cash(x.fee)}</small></div><strong>${cash(x.amount)} <small>/ ${cash(x.due)}</small></strong></div>`).join('')||empty('本月尚無活動')}</section></div>`
  return head('收費管理','信義桌遊小屋 · 每月收支公開給會員查看。',datePicker())+duesPanel()+summary+rows+readLedger+
  (db.admin?`<div class="split section-title paytitle"><h2>${dateText(focus)} 收費名單</h2><div class="inline">${btn('unpaid',feeFilter?'顯示全部':'只看未收費','filter',feeFilter?'primary small':'outline small')}${btn('export','匯出本月','','outline small')}</div></div>
- <div class="paymentgrid">${es.map(e=>`<section class="panel"><div class="split"><h3>${h(e.title)}</h3>${btn('detail:'+e.code,'新增成員','plus','link')}</div><p>${e.start} – ${e.end} · ${C.seats(e)} 人 · 實收 ${cash(sums([e]).paid)}</p>${e.people.filter(p=>!feeFilter||(!p.free&&!p.paid&&e.fee)).map(p=>payRow(e,p)).join('')||empty(feeFilter?'沒有待收款項':'尚無報名','user')}</section>`).join('')||empty('當天沒有活動。','calendar',btn('new','新增活動','plus','primary'))}</div>`:'')
+ <div class="paymentgrid">${es.map(e=>`<section class="panel"><div class="split"><h3>${h(e.title)}</h3>${btn('detail:'+e.code,'新增成員','plus','link')}</div><p>${C.span(e,' – ')} · ${C.seats(e)} 人 · 實收 ${cash(sums([e]).paid)}</p>${e.people.filter(p=>!feeFilter||(!p.free&&!p.paid&&e.fee)).map(p=>payRow(e,p)).join('')||empty(feeFilter?'沒有待收款項':'尚無報名','user')}</section>`).join('')||empty('當天沒有活動。','calendar',btn('new','新增活動','plus','primary'))}</div>`:'')
 }
 function expense(id){
  const e=report().expenses.find(e=>e.id===id)||{date:focus,cat:2,label:'',amount:0}
@@ -2008,7 +2021,7 @@ function requestCard(row,mine=false){
  const overlap=pending&&proposal?C.conflict({events:db.events},e):null
  return `<article class="panel requestcard"><div class="split"><div class="inline">${ic(proposal?'calendar':'wallet')}<h3>${h(e?.title||row.title)}</h3></div><span class="tag ${pending?'full':row.state==='approved'?'open':''}">${label}</span></div>
  <div class="byline">${avatar(row.name,0)}<b>${h(row.name)}</b> <small>${row.sent} 送出</small></div>
- ${proposal?`<p>${C.venue} · ${e.date} · ${e.start} – ${e.end}</p><p>上限 ${e.cap} 人 · ${cash(e.fee)} / 人</p>${e.note?'<p class="note">'+h(e.note)+'</p>':''}`:`<p>${row.date} · ${row.kind}${row.count>1?" · "+row.count+" 人":""} · ${h(row.method)} · <b>${cash(row.amount)}</b></p>${row.memo?'<p class="note">'+h(row.memo)+'</p>':''}`}
+ ${proposal?`<p>${C.venue} · ${e.date} · ${C.span(e,' – ')}</p><p>上限 ${e.cap} 人 · ${cash(e.fee)} / 人</p>${e.note?'<p class="note">'+h(e.note)+'</p>':''}`:`<p>${row.date} · ${row.kind}${row.count>1?" · "+row.count+" 人":""} · ${h(row.method)} · <b>${cash(row.amount)}</b></p>${row.memo?'<p class="note">'+h(row.memo)+'</p>':''}`}
  ${mates.length>1?`<div class="split"><small>同批送出 ${mates.length} 筆 · 合計 ${cash(sumOf(mates))}</small>${db.caps.money&&!mine?btn('approveMany:'+row.batch,'核對整批','','link'):''}</div>`:''}
  ${overlap?'<p class="danger">時段與 #'+overlap.code+' 重疊，需重新選擇時間。</p>':''}
  ${pending?`<div class="reviewactions inline">${self?btn('withdraw:'+kind+':'+row.id,'撤回申請','','outline small'):proposal&&db.caps.requests?(db.admin?btn('reject:'+kind+':'+row.id,'退回','','outline small'):'')+btn('acceptRequest:'+row.id,'承接開團','check','primary small',overlap?'disabled':''):db.caps.money?btn('reject:'+kind+':'+row.id,'退回','','outline small')+btn('approve:'+kind+':'+row.id,'確認收款','check','primary small'):''}</div>`:
@@ -2041,7 +2054,7 @@ function confirmReview(kind,id,decision){
  const row=(kind==='proposal'?db.proposals:db.claims).find(x=>x.id===id)
  if(!row)throw Error('找不到申請。')
  const label=decision==='rejected'?'退回申請':row.event?'核准並開放報名':'已確認收款，完成核銷'
- const summary=row.event?row.event.title+' · '+row.event.date+' '+row.event.start+' – '+row.event.end:row.title+' · '+row.method+' · '+cash(row.amount)
+ const summary=row.event?row.event.title+' · '+row.event.date+' '+C.span(row.event,' – '):row.title+' · '+row.method+' · '+cash(row.amount)
  show(label,`<form id="decisionForm">${input('kind',kind,'hidden')}${input('id',id,'hidden')}${input('decision',decision,'hidden')}<p class="note">${h(row.name)} · ${h(summary)}</p>
  ${decision==='rejected'?field('退回原因','<textarea name="reason" maxlength="150" required autofocus rows="3" placeholder="請說明需要補充或修正的內容。"></textarea>'):row.event?'<p>核准後，這個時段將保留給該活動。</p>':'<p>請先核對實際收到的款項。確認後會更新收款紀錄。</p>'}
  <button class="btn primary wide">${label}</button></form>`)
@@ -2059,9 +2072,17 @@ function render(){
 function goto(p,d=day()){
  page=p;focus=d;month=d.slice(0,7);filter='全部';showSearch=false;more=false;q='';close();render();scrollTo(0,0)
 }
-function timeField(key,label,value='',optional=false){
+// Closing times run to 24:00, which is stored as 00:00 of the next day.
+function timeField(key,label,value='',optional=false,closing=false){
  const times=Array.from({length:144},(_,i)=>String(Math.floor(i/6)).padStart(2,'0')+':'+String((i%6)*10).padStart(2,'0'))
- return field(label,`<select name="${key}" ${optional?'':'required'}>${optional?'<option value="">依活動時間</option>':''}${value&&!times.includes(value)?'<option selected disabled>請重選</option>':''}${opts(times,value)}</select>`)
+ if(closing)times.push(times.shift())
+ return field(label,`<select name="${key}" ${optional?'':'required'}>${optional?'<option value="">依活動時間</option>':''}${value&&!times.includes(value)?'<option selected disabled>請重選</option>':''}${times.map(t=>`<option value="${t}" ${t===value?'selected':''}>${closing&&t==='00:00'?'24:00':t}</option>`).join('')}</select>`)
+}
+function spanNote({date,start,end}){
+ if(!C.validDate(date)||!start||!end)return ''
+ if(start===end&&end!=='00:00')return '開始與結束時間不能相同。'
+ const at=t=>Number(t.slice(0,2))*60+Number(t.slice(3)),late=end<=start,length=at(end)-at(start)+(late?1440:0)
+ return (end==='00:00'?'當天 24:00 結束，':late?'跨日活動，'+dateText(plus(date,1))+' '+end+' 結束，':'')+'共 '+[Math.floor(length/60)&&Math.floor(length/60)+' 小時',length%60&&length%60+' 分鐘'].filter(Boolean).join(' ')+'。'
 }
 function edit(code='',proposed=null){
  const e=event(code)||proposed||{code:'',date:focus,start:'19:00',end:'22:00',title:'',fee:C.defaultFee,art:0,cap:6}
@@ -2071,7 +2092,8 @@ function edit(code='',proposed=null){
  ${field('活動名稱',input('title',e.title,'text','required maxlength="40" autofocus placeholder="週末推理桌遊團"'),'fullrow')}
  <fieldset class="fullrow"><legend>活動封面</legend><div class="covers">${['寶石','鐘樓','派對','城堡'].map((label,i)=>`<label><input type="radio" name="art" value="${i}" ${i===e.art?'checked':''} aria-label="${label}">${art(i)}</label>`).join('')}</div></fieldset>
  ${field('活動日期',input('date',e.date,'date','required'))}${field('場地','<span class="nameplate">'+ic('pin',17)+C.venue+'</span>')}
- ${timeField('start','開始時間',e.start)}${timeField('end','結束時間',e.end)}
+ ${timeField('start','開始時間',e.start)}${timeField('end','結束時間',e.end,false,true)}
+ <p class="hint fullrow" id="spanNote" role="status">${spanNote(e)}</p>
  ${field('人數上限',input('cap',e.cap,'number','min="1" max="100" required'))}${field('每人入場費（元）',input('fee',(db.admin||code?e.fee:C.defaultFee)/100,'number','min="0" step="1" required'+(db.admin?'':' readonly')))}
  ${field('活動說明',input('note',e.note,'text','maxlength="220" placeholder="教學、集合時間等（選填）"'),'fullrow')}
  ${db.caps.publish?`<label class="check fullrow"><input name="closed" type="checkbox" ${e.closed?'checked':''}>暫停開放報名</label>`:''}
@@ -2082,7 +2104,7 @@ function whoLabel(){
  return `<div class="nameplate fullrow">${me?.kind==='line'||me?.kind==='sim'?ic('line',24):ic('user')}<b>${h(me?.name)}</b> <small>${me?.kind==='line'?'LINE 已連結':me?.kind==='sim'?'模擬 LINE 名稱':'會員名稱'}</small></div>`
 }
 function arriveFields(p={}){
- return timeField('arrival','預計到達',p.arrival,true)+timeField('departure','預計離開',p.departure,true)+field('備註（選填，僅本人與活動管理者可見）',`<textarea name="memo" rows="2" maxlength="180" placeholder="例如：會晚到，請先開始。">${h(p.memo||'')}</textarea>`,'fullrow')
+ return timeField('arrival','預計到達',p.arrival,true)+timeField('departure','預計離開',p.departure,true,true)+field('備註（選填，僅本人與活動管理者可見）',`<textarea name="memo" rows="2" maxlength="180" placeholder="例如：會晚到，請先開始。">${h(p.memo||'')}</textarea>`,'fullrow')
 }
 function detail(code){
  const e=event(code)
@@ -2094,7 +2116,7 @@ function detail(code){
  ${mine&&!mine.paid&&!mine.waiting&&status(e)!=='已結束'?btn('leave:'+code,'取消報名','','link danger wide'):''}`:pendingWait?'':'<p>目前無法報名。</p>'
  const waitInfo=pendingWait?`<div class="note">已加入候補 · 第 ${e.waitPosition} 順位 · 共 ${C.party(pendingWait)} 人 ${btn('leaveWaitlist:'+code,'取消候補','','link danger')}</div>`:''
  const waitManager=manage?`<div class="split divider"><h3>候補名單</h3><b>${e.waitCount||0} 組</b></div>${(e.waitlist||[]).map((p,i)=>`<div class="payrow"><div class="pname"><b>${i+1}. ${h(p.name)}</b><small>共 ${C.party(p)} 人</small></div>${btn('waitUp:'+code+':'+p.id,'↑','','outline small')}${btn('waitDown:'+code+':'+p.id,'↓','','outline small')}${btn('waitApprove:'+code+':'+p.id,'核准','','primary small',C.seats(e)+C.party(p)>e.cap?'disabled':'')}${ib('waitRemove:'+code+':'+p.id,'close','移除候補')}</div>`).join('')||'<p class="hint">目前無候補。</p>'}`:''
- show('活動詳情 <span class="quiet">#'+e.code+'</span>',`<div class="dlhead">${art(e.art)}<div><h2>${h(e.title)}</h2><p>${dateText(e.date)} ${e.start} – ${e.end}</p><p>${C.venue} · ${cash(e.fee)} / 人</p>${badge(e)}</div></div>
+ show('活動詳情 <span class="quiet">#'+e.code+'</span>',`<div class="dlhead">${art(e.art)}<div><h2>${h(e.title)}</h2><p>${dateText(e.date)} ${C.span(e,' – ')}</p><p>${C.venue} · ${cash(e.fee)} / 人</p>${badge(e)}</div></div>
  ${e.note?`<p class="note">${h(e.note)}</p>`:''}
  ${manage?`<div class="inline tools">${btn('edit:'+code,'編輯','edit','outline small')}${db.admin?btn('share:'+code,'分享活動','share','outline small'):''}${raw&&mode==='demo'?btn('askjoin:'+code,'模擬參加','line','outline small'):''}</div>`:''}
  <div class="split divider"><h3>${manage?'報名名單':mine?'已報名':'參加活動'}</h3><b>${C.seats(e)} / ${e.cap} 人</b></div>
@@ -2472,6 +2494,7 @@ document.addEventListener('click',ev=>{
 })
 document.addEventListener('submit',ev=>{ev.preventDefault();guard(()=>submit(ev.target,ev.submitter))})
 document.addEventListener('input',ev=>{if(ev.target.id==='query'){q=ev.target.value;$('#events').innerHTML=homeList()}})
+document.addEventListener('change',ev=>{const f=ev.target.form;if(f?.id==='eventform')$('#spanNote').textContent=spanNote({date:f.elements.date.value,start:f.elements.start.value,end:f.elements.end.value})})
 document.addEventListener('change',ev=>{if(ev.target.matches('[data-pick]'))syncPicks(ev.target.form)})
 document.addEventListener('change',ev=>guard(async()=>{
  const el=ev.target,v=el.value
