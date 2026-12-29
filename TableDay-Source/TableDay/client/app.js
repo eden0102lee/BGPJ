@@ -270,11 +270,13 @@ function duesPanel(){
  ${loose.length?`<details class="loose"><summary>另有 ${loose.length} 筆未連結會員，合計 ${cash(sumOf(loose))}，無法提醒</summary>${loose.map(r=>`<div class="lineitem"><span>${h(r.name)} · ${h(r.title)}<small>${billLine(r)}</small></span><span>${cash(r.amount)}</span></div>`).join('')}</details>`:''}</section>`
 }
 function reminderBanner(){
- const r=db.reminder
- if(!r)return ''
- return `<section class="panel remind" role="status"><div class="split"><h3>屋主提醒你有 ${r.rows.length} 筆款項待付</h3><b>${cash(r.total)}</b></div>
- ${r.rows.map(x=>`<div class="lineitem"><span>${h(x.title)}<small>${billLine(x)}</small></span><span>${cash(x.amount)}</span></div>`).join('')}
- <div class="split"><small>${h(r.sent)} 提醒</small>${btn('claimMany:reminder','我已付款，申請核銷','check','primary small')}</div></section>`
+ // The automatic website reminder always follows the member's current balance,
+ // not only the bills included in the owner's last manual reminder.
+ const rows=db.bills.filter(b=>!b.paid&&!b.waiting&&b.amount>0),r=db.reminder
+ if(!rows.length)return ''
+ return `<section class="panel remind" role="status"><div class="split"><h3>你有 ${rows.length} 筆款項待付</h3><b>${cash(sumOf(rows))}</b></div>
+ ${rows.map(x=>`<div class="lineitem"><span>${h(x.title)}<small>${billLine(x)}</small></span><span>${cash(x.amount)}</span></div>`).join('')}
+ <div class="split"><small>${r?'最近屋主提醒：'+h(r.sent):'入場費與已連結外送費'}</small>${btn('claimMany','我已付款，申請核銷','check','primary small')}</div></section>`
 }
 const pickRow=(value,amount,title,detail,on)=>`<label class="check pick"><input type="checkbox" name="pick" data-pick value="${h(value)}" data-amount="${amount}" ${on?'checked':''}><span><b>${title}</b><small>${detail}</small></span><strong>${cash(amount)}</strong></label>`
 const pickTotal=rows=>`<p class="split note"><span>已選 <b data-picked>${rows.length}</b> 筆</span><strong class="moneybig" data-pickedtotal>${cash(sumOf(rows))}</strong></p>`
@@ -379,14 +381,14 @@ function claimForm(id){
 }
 function myPage(){
  const sum=rs=>cash(rs.reduce((s,x)=>s+x.amount,0))
- const bills=db.bills, due=bills.filter(b=>!b.paid&&!b.waiting)
+ const bills=db.bills, valid=bills.filter(b=>!b.needsReview),review=bills.filter(b=>b.needsReview),due=valid.filter(b=>!b.paid&&!b.waiting)
  return head('我的帳單','入場費與已連結給你的餐費，僅顯示個人帳目。',(due.length>1?btn('claimMany','一次核銷多筆','check','primary'):'')+btn('myrequests','我的申請','list','outline'))+reminderBanner()+
- metrics([['待付款',sum(due)],['待核銷',sum(bills.filter(b=>b.waiting))],['已確認',sum(bills.filter(b=>b.paid))],['帳單總額',sum(bills)]])+
+ metrics([['待付款',sum(due)],['待核銷',sum(valid.filter(b=>b.waiting))],['已確認',sum(valid.filter(b=>b.paid))],['帳單總額',sum(valid)],...(review.length?[['待人工核對',review.length+' 筆']]:[])])+
  `<div class="columns"><div class="elist">${bills.map(b=>{
    const recent=db.claims.find(x=>x.ref===b.ref)
    return `<section class="panel mybill"><div class="split"><div class="inline">${ic(b.code?'calendar':'food',22)}<h3>${h(b.title)}</h3></div><b>${cash(b.amount)}</b></div>
    <p>${b.date} · ${b.kind}${b.count>1?'（含同行共 '+b.count+' 人）':''} · #${C.ref(b.ref)}</p>${recent?.state==='rejected'&&!b.paid?'<p class="danger">退回原因 · '+h(recent.reason)+'</p>':''}
-   <div class="split"><span class="tag ${b.paid?'open':'full'}">${b.paid?'已確認收款':b.waiting?'待核銷':'待付款'}</span>${b.waiting?btn('withdraw:claim:'+recent.id,'撤回申請','','link'):b.paid?'':btn('claim:'+b.ref,'我已付款，申請核銷','check','primary small')}</div></section>`
+   <div class="split"><span class="tag ${b.paid?'open':'full'}">${b.needsReview?(b.paid?'已確認收款（待人工核對）':'待人工核對'):b.paid?'已確認收款':b.waiting?'待核銷':'待付款'}</span>${b.needsReview?'<small>請聯絡屋主確認舊版分帳。</small>':b.waiting&&recent?btn('withdraw:claim:'+recent.id,'撤回申請','','link'):b.paid||b.waiting?'':btn('claim:'+b.ref,'我已付款，申請核銷','check','primary small')}</div></section>`
  }).join('')||empty('目前沒有帳單。報名或連結外送餐點後會出現在這裡。','wallet')}${HOSTED&&db.closedMonths.length?btn('history:'+db.closedMonths[0],'查看更早的帳單','list','outline wide'):''}</div>
  <aside><div class="panel">${whoLabel()}<p>會員編號 · ${db.me?C.ref(db.me.id):''}</p><p class="hint">已付費但沒看到帳單時，請提供這組編號給屋主或外送發起人，確認會員連結。</p></div>${summary(onDay(day()))}</aside></div>`
 }

@@ -307,7 +307,7 @@ function readBackup(input){
   const unique=(list,key)=>new Set(list.map(x=>x[key])).size===list.length
   const ok=s.members.every(m=>id(m.id)&&m.id!=='owner'&&text(m.name)&&text(m.user))&&unique(s.members,'user')&&
     s.events.every(e=>/^\d{1,9}$/.test(e.code)&&text(e.title)&&D.validDate(e.date)&&[e.start,e.end].every(t=>/^\d\d:\d\d$/.test(t))&&Number.isSafeInteger(e.cap)&&Number.isSafeInteger(e.fee)&&Number.isSafeInteger(e.art)&&[...e.people,...e.waitlist].every(p=>id(p.id)&&text(p.name)))&&
-    s.orders.every(o=>id(o.id)&&D.validDate(o.date)&&/^[\d:]*$/.test(o.clock||'')&&Array.isArray(o.items)&&Array.isArray(o.fees)&&Array.isArray(o.paid)&&(o.links||[]).every(l=>(!l.id||id(l.id))&&id(l.member)))&&
+    s.orders.every(o=>id(o.id)&&D.validDate(o.date)&&/^[\d:]*$/.test(o.clock||'')&&Array.isArray(o.items)&&Array.isArray(o.fees)&&Array.isArray(o.paid)&&(o.links||[]).every(l=>text(l.name)&&(!l.id||id(l.id))&&id(l.member))&&unique(o.links||[],'name'))&&
     s.claims.every(c=>id(c.id)&&id(c.ref)&&(!c.batch||id(c.batch))&&Number.isSafeInteger(c.amount))&&s.proposals.every(p=>id(p.id)&&p.event)&&
     s.expenses.every(x=>id(x.id)&&D.validDate(x.date)&&[0,1,2].includes(x.cat)&&Number.isSafeInteger(x.amount))&&s.wishes.every(w=>id(w.id)&&[0,1,2].includes(w.cat)&&Array.isArray(w.votes))&&
     s.dinerAliases.every(x=>id(x.id))&&s.reminders.every(r=>id(r.member))&&s.history.every(h=>id(h.id))&&
