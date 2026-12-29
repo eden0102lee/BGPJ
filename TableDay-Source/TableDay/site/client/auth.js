@@ -74,7 +74,7 @@ function hostedAccount(){
   ${!db.admin&&me.kind!=='line'&&db.lineEnabled?btn('lineBind','連結 LINE','line','outline wide'):''}${me.kind==='line'&&a.password?btn('lineUnlink','解除 LINE 連結','','outline wide'):''}
   ${btn('siteLogoutOthers','登出其他裝置','','outline wide')}${btn('siteLogout','登出','','link danger wide')}`)
 }
-const goLine=async bind=>location.assign((await post('auth/line',{bind,invite,event:initialEvent})).url)
+const goLine=async bind=>location.assign((await post('auth/line',{bind,invite,event:initialEvent,page:Number(hash.get('page'))===5?5:0})).url)
 // Months stored away by the server are fetched only when someone asks for them.
 async function historyBox(month=db.closedMonths[0]){
   const {bills,records}=await post('club',{type:'history',month})

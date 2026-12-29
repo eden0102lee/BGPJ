@@ -68,6 +68,8 @@ const cleanup=(env,now=Date.now())=>[
 const visitor=async(req,env)=>'ip:'+(await sha((env.ADMIN_KEY||'')+(req.headers.get('cf-connecting-ip')||'local'))).slice(0,24)
 const lineLogin=env=>!!(env.LINE_LOGIN_CHANNEL_ID&&env.LINE_LOGIN_CHANNEL_SECRET)
 const lineChat=env=>!!(env.LINE_CHANNEL_SECRET&&env.LINE_CHANNEL_ACCESS_TOKEN)
+// Explicitly opt in at deployment; configuring login or private replies alone must not enable charges.
+const linePush=env=>lineLogin(env)&&lineChat(env)&&env.LINE_PUSH_ENABLED==='true'
 const sameName=(s,name,except='')=>s.members.some(m=>m.id!==except&&m.name.normalize('NFKC').replace(/\s/g,'').toLowerCase()===name.normalize('NFKC').replace(/\s/g,'').toLowerCase())
 
 async function auth(req,env,action,a){
@@ -169,7 +171,7 @@ async function auth(req,env,action,a){
 async function lineStart(req,env,a,me){
   if(!lineLogin(env))refuse('網站尚未開通 LINE 登入。',503)
   if(a.bind&&(!me||me.owner))refuse('請先以會員帳號登入。',403)
-  const flow={state:uid(),nonce:uid(),invite:isHex(a.invite,32)?a.invite:'',event:/^\d{1,9}$/.test(a.event)?a.event:'',bind:a.bind?me.id:''}
+  const flow={state:uid(),nonce:uid(),invite:isHex(a.invite,32)?a.invite:'',event:/^\d{1,9}$/.test(a.event)?a.event:'',page:a.page===5?5:0,bind:a.bind?me.id:''}
   const url=new URL('https://access.line.me/oauth2/v2.1/authorize')
   for(const [k,v] of Object.entries({response_type:'code',client_id:env.LINE_LOGIN_CHANNEL_ID,redirect_uri:new URL(req.url).origin+'/api/auth/line/callback',state:flow.state,nonce:flow.nonce,scope:'profile openid',bot_prompt:'normal'}))url.searchParams.set(k,v)
   return withCookie(reply({url:url.href}),setCookie(req,'line',btoa(JSON.stringify(flow)),600))
@@ -179,7 +181,7 @@ async function lineCallback(req,env){
   const back=(hash,...cookies)=>withCookie(new Response(null,{status:302,headers:{Location:'/'+(hash?'#'+hash:''),'Cache-Control':'no-store'}}),setCookie(req,'line','',0),...cookies)
   let flow
   try{flow=JSON.parse(atob(cookie(req,'line')))}catch{}
-  const sorry=text=>back('notice='+encodeURIComponent(text)+(flow?.invite?'&invite='+flow.invite+(flow.event?'&event='+flow.event:''):''))
+  const sorry=text=>back('notice='+encodeURIComponent(text)+(flow?.invite?'&invite='+flow.invite+(flow.event?'&event='+flow.event:''):'')+(flow?.page===5?'&page=5':''))
   if(!lineLogin(env)||!flow?.state||flow.state!==url.searchParams.get('state'))return sorry('LINE 登入已逾時，請重新登入。')
   if(url.searchParams.has('error'))return sorry('已取消 LINE 授權，尚未登入。')
   try{
@@ -212,7 +214,7 @@ async function lineCallback(req,env){
         env.DB.prepare('INSERT INTO accounts(member_id,created,last_login) VALUES(?1,?2,?2) ON CONFLICT(member_id) DO UPDATE SET last_login=excluded.last_login').bind(m.id,now),
         env.DB.prepare('INSERT INTO sessions(hash,member_id,created,seen,expires) VALUES(?,?,?,?,?)').bind(hash,m.id,now,now,now+SESSION)]}
     })
-    return back(flow.event?'event='+flow.event:'',setCookie(req,'tableday',token,180*86400))
+    return back(flow.event?'event='+flow.event:flow.page===5?'page=5':'',setCookie(req,'tableday',token,180*86400))
   }catch(e){
     if(!/[\u3400-\u9fff]/.test(e.message))console.error(e)
     return sorry(/[\u3400-\u9fff]/.test(e.message)?e.message:'LINE 登入暫時無法使用，請稍後再試。')
@@ -316,6 +318,87 @@ function readBackup(input){
   D.view(structuredClone(s),'host',true)
   return s
 }
+// Send one private request per recipient, never a broadcast or group message.
+// Recompute the unpaid rows on the server, and include a non-personal link to the protected member page.
+function reminderBody(to,rows,origin){
+  const total=D.cash(rows.reduce((n,r)=>n+r.amount,0)),url=origin+'/#page=5'
+  const lines=rows.map(r=>r.date+' ｜ '+r.kind+' ｜ '+r.title+(r.count>1?'（'+r.count+' 人）':'')+' ｜ '+D.cash(r.amount))
+  const header='揪一桌｜未繳費用提醒\n以下是目前尚未付款、未送核銷的項目：\n'
+  const footer='\n合計應付 '+total+'\n已付款後請登入「我的帳單」申請核銷：\n'+url
+  let text=header,n=0
+  // LINE text is limited to 5,000 UTF-16 code units. Show as many whole lines as fit, with the full total and link.
+  while(n<lines.length&&text.length+lines[n].length+footer.length+80<=4800)text+=lines[n++]+'\n'
+  if(n<lines.length)text+='其餘 '+(lines.length-n)+' 筆請登入網站查看完整明細。\n'
+  return JSON.stringify({to,messages:[{type:'text',text:text+footer,
+    quickReply:{items:[{type:'action',action:{type:'uri',label:'申請核銷',uri:url}}]}}]})
+}
+async function remindViaLine(req,env,id){
+  if(!linePush(env)||!secure(req))refuse('LINE 主動提醒尚未啟用，請先確認正式 HTTPS、LINE 登入與私訊設定。',503)
+  if(typeof id!=='string'||!id||id.length>80)refuse('請選擇一位會員。')
+  const {s,revision}=await loadState(env),m=D.byId(s,id)
+  if(!m||m.kind!=='line'||!/^line:U[a-f0-9]{32}$/i.test(m.user))return {status:'skipped',reason:'尚未連結 LINE'}
+  if(await suspended(env,m.user))return {status:'skipped',reason:'會員已停用'}
+  const rows=D.bills(s,m).filter(b=>!b.paid&&!b.waiting)
+  if(!rows.length)return {status:'skipped',reason:'沒有待付款項'}
+  const body=reminderBody(m.user.slice(5),rows,new URL(req.url).origin),recipient=await sha(m.user),memberHash=await sha('member:'+id),fingerprint=await sha(body)
+  const now=Date.now(),key=crypto.randomUUID(),lease=crypto.randomUUID()
+  // Reserve a retry key *before* any network call. Concurrent requests cannot both acquire a lease.
+  // Keep the same fingerprint, recipient, request body and retry key on a retry; never retry old bill details.
+  // Both the stable member digest and recipient digest independently enforce the cooldown across rebindings.
+  // The ledger revision check also closes the gap between loading dues and reserving a delivery.
+  let reservation
+  const reserve=()=>env.DB.prepare(`INSERT INTO line_reminder_deliveries(recipient,member_hash,retry_key,fingerprint,started,attempted,status,lease)
+    SELECT ?1,?12,?2,?3,?4,?4,'sending',?5
+    WHERE EXISTS(SELECT 1 FROM ledger WHERE id=1 AND revision=?6)
+      AND EXISTS(SELECT 1 FROM members WHERE id=?7 AND user=?8)
+      AND NOT EXISTS(SELECT 1 FROM accounts WHERE member_id=?7 AND status='suspended')
+      AND NOT EXISTS(SELECT 1 FROM line_reminder_deliveries WHERE member_hash=?12 AND recipient<>?1 AND attempted>?9)
+    ON CONFLICT(recipient) DO UPDATE SET
+      retry_key=CASE WHEN attempted<=?9 THEN excluded.retry_key ELSE retry_key END,
+      member_hash=excluded.member_hash,
+      fingerprint=excluded.fingerprint,
+      started=CASE WHEN attempted<=?9 THEN excluded.started ELSE started END,
+      attempted=excluded.attempted,status='sending',lease=excluded.lease
+    WHERE attempted<=?9 OR (member_hash=excluded.member_hash AND fingerprint=excluded.fingerprint AND status IN ('retry','sending') AND attempted<=?10 AND started>?11)
+    RETURNING retry_key`).bind(recipient,key,fingerprint,now,lease,revision,id,m.user,now-DAY,now-MINUTE,now-DAY+5*MINUTE,memberHash).first()
+  try{reservation=await reserve()}catch(e){
+    // Existing deployments need only this additive migration, not a destructive schema reset.
+    if(!/no such table/i.test(e.message))throw e
+    await env.DB.batch(SCHEMA.filter(q=>q.startsWith('CREATE TABLE IF NOT EXISTS line_reminder_deliveries(')||q.startsWith('CREATE INDEX IF NOT EXISTS line_reminder_member ON ')).map(q=>env.DB.prepare(q)))
+    reservation=await reserve()
+  }
+  if(!reservation){
+    const old=await env.DB.prepare('SELECT recipient,member_hash,status,fingerprint,started,attempted FROM line_reminder_deliveries WHERE recipient=? OR member_hash=? ORDER BY attempted DESC LIMIT 1').bind(recipient,memberHash).first()
+    const reason=old?.status==='accepted'&&old.attempted>now-DAY?'24 小時內已提醒':(old?.recipient!==recipient||old?.member_hash!==memberHash)&&old?.attempted>now-DAY?'LINE 綁定已變動，為避免重複請改用網頁提醒':old?.fingerprint!==fingerprint&&old?.attempted>now-DAY?'帳款已變動，為避免重複請改用網頁提醒':old?.status==='rejected'&&old.attempted>now-DAY?'上次推播遭拒，請檢查 LINE 設定或額度':old?.attempted>now-MINUTE?'處理中或冷卻時間內，請稍候再試':'帳款已變動或重試期限已到，請重新整理'
+    return {status:'skipped',reason}
+  }
+  // Network errors and server failures are ambiguous. Only official accepted responses are marked accepted.
+  // A 409 with LINE's accepted-request-id proves the same retry key was previously accepted.
+  let status='retry',reason='LINE 暫時無法確認，保留原重試識別碼，請至少 1 分鐘後再試'
+  try{
+    const res=await (env.lineFetch||fetch)('https://api.line.me/v2/bot/message/push',{method:'POST',
+      headers:{'Content-Type':'application/json',Authorization:'Bearer '+env.LINE_CHANNEL_ACCESS_TOKEN,'X-Line-Retry-Key':reservation.retry_key},
+      body,signal:AbortSignal.timeout(10000)})
+    if(res.ok||res.status===409&&res.headers.get('x-line-accepted-request-id')){
+      status='accepted';reason='LINE 已接受請求（不保證會員實際收到）'
+    }else if(res.status>=400&&res.status<500&&res.status!==429&&res.status!==409){
+      status='rejected';reason='LINE 拒絕請求，請檢查頻道設定（HTTP '+res.status+'）'
+    }else if(res.status===429)reason='LINE 額度或頻率受限，請先檢查再重試'
+  }catch{}
+  // If this worker dies after push, the lease expires and subsequent retries use the same key.
+  const saved=await env.DB.prepare('UPDATE line_reminder_deliveries SET status=? WHERE recipient=? AND lease=? RETURNING recipient').bind(status,recipient,lease).first()
+  if(saved&&status==='accepted'){
+    // A successful owner operation also enables the existing web reminder with the latest eligible rows.
+    // If bills were settled in the meantime, there is no web reminder to create.
+    try{await txn(env,current=>{
+      const due=D.dues(current).find(d=>d.id===id)
+      if(due)D.apply(current,{type:'remind',members:[id]},'host',true)
+      return {value:true,audit:[{...OWNER,action:'LINE 未繳提醒',target:m.name+' · '+rows.length+' 筆'}]}
+    })}catch{reason+='；網頁提醒未更新，請使用原網頁提醒功能'}
+  }
+  return {status,reason}
+}
+
 async function admin(req,env,a){
   const me=await session(req,env)
   if(!me)refuse('請重新登入。',401)
@@ -333,8 +416,9 @@ async function admin(req,env,a){
       env.DB.prepare('SELECT member_id id,count(*) n,max(seen) seen FROM sessions WHERE expires>? GROUP BY member_id').bind(now),
       env.DB.prepare('SELECT id,at,actor_name name,action,target FROM audit ORDER BY id DESC LIMIT 8'),env.DB.prepare('SELECT revision,created,(SELECT count(*) FROM events) events,(SELECT count(*) FROM orders) orders,(SELECT count(*) FROM events WHERE archived=1)+(SELECT count(*) FROM orders WHERE archived=1) archived FROM ledger')])
     return reply({accounts:accounts.results,sessions:sessions.results,audit:audit.results,
-      system:{size:ledger.meta?.size_after||0,revision:ledger.results[0].revision,...ledger.results[0],lineLogin:lineLogin(env),lineChat:lineChat(env),lineOwner:!!env.LINE_ADMIN_USER_ID,callback:new URL(req.url).origin+'/api/auth/line/callback',webhook:new URL(req.url).origin+'/api/line/webhook'}})
+      system:{size:ledger.meta?.size_after||0,revision:ledger.results[0].revision,...ledger.results[0],lineLogin:lineLogin(env),lineChat:lineChat(env),linePush:linePush(env)&&secure(req),lineOwner:!!env.LINE_ADMIN_USER_ID,callback:new URL(req.url).origin+'/api/auth/line/callback',webhook:new URL(req.url).origin+'/api/line/webhook'}})
   }
+  case 'lineReminder':return reply(await remindViaLine(req,env,a.id))
   case 'audit':{
     const before=Number.isSafeInteger(a.before)?a.before:Number.MAX_SAFE_INTEGER,q=typeof a.q==='string'?a.q.trim().slice(0,40):''
     const rows=await env.DB.prepare('SELECT id,at,actor_name name,action,target FROM audit WHERE id<?1 AND (?2=\'\' OR instr(lower(actor_name||\' \'||action||\' \'||target),lower(?2))>0) ORDER BY id DESC LIMIT 51').bind(before,q).all()
