@@ -241,14 +241,39 @@ function dailyBill(){
   const rows=combined()
   return focus+' 外送分帳（不含入場費）\n'+forDate().map(o=>o.shop).join('、')+'\n'+rows.map(r=>r.name+'　'+cash(r.total)+'（餐點 '+cash(r.base)+'，分攤 '+cash(r.fee)+'）').join('\n')+'\n合計 '+cash(rows.reduce((a,r)=>a+r.total,0))
 }
+// Match the alias lookup's normalization only to warn, never to combine diners.
+function dinerLabelGroups(items){
+ const byKey=new Map()
+ for(const item of items){
+  const name=String(item.name||'').trim(),key=C.R.normalizeText(name).replace(/\s/g,'').toLowerCase()
+  if(!key)continue
+  if(!byKey.has(key))byKey.set(key,new Set())
+  byKey.get(key).add(name)
+ }
+ return [...byKey.values()].filter(group=>group.size>1).map(group=>[...group])
+}
+function dinerLabelWarning(groups){
+ const names=groups.map(group=>group.map(name=>'「'+name.replace(/\s/g,'␠')+'」').join('、')).join('；')
+ return '點餐人名稱格式相近：'+names+'（␠ 代表空白）。系統目前視為不同人，會分開計算共同費用與折抵。若實際為同一人，請統一點餐人名稱；若確定是不同人，才保留分開計算。'
+}
+function dinerLabelHint(o){
+ const groups=dinerLabelGroups(o.items)
+ if(!groups.length)return ''
+ return '<p class="hint danger" role="status">'+h(dinerLabelWarning(groups))+' '+(o.locked?'已有收款或待核銷，不會自動改動既有分帳。':'可在訂單中點「變更點餐人」手動統一名稱。')+'</p>'
+}
+function confirmDinerLabels(o,names,correction=''){
+ const groups=dinerLabelGroups(o.items).filter(group=>!names||group.some(name=>names.includes(name)))
+ return !groups.length||confirm(dinerLabelWarning(groups)+'\n確定這些點餐人是不同人並繼續？取消則不會送出。'+(correction?'\n'+correction:''))
+}
 function orderPanel(o){
  const shares=C.shares(o)
  const claimFor=r=>o.waiting?.includes(o.links?.find(l=>l.name===r.name)?.id||o.id)
  return `<section class="panel order"><div class="split"><div><h3>${h(o.shop)}</h3><p>${o.clock||'當日'} · ${o.source==='manual'?'手動新增':o.source==='line'?'LINE 匯入':'Uber Eats'} · ${shares.length} 人 · ${h(o.creatorName||"屋主")} 建立</p></div><strong>${cash(o.total)}</strong></div>
+ ${dinerLabelHint(o)}
  ${unlinkedDiners(o).length?btn("matchDiners:"+o.id,"對應未連結會員","users","outline small"):""}
  <div class="feeline"><span>餐點小計 ${cash(o.subtotal)}</span>${o.fees.map(f=>`<span>${h(f.label)} ${cash(f.amount)}</span>`).join('')}</div>
  <div class="split divider"><b>分攤方式</b><select aria-label="分攤方式" data-method="${o.id}" ${o.locked?'disabled':''}>${opts(['按人均分','按餐費比例'],o.method==='ratio'?'按餐費比例':'按人均分')}</select></div>
- ${shares.map((r,i)=>`<div class="diner"><div class="split"><div class="inline">${avatar(r.name,i)}<b>${h(r.name)}</b></div><div class="inline"><strong>${cash(r.amount)}</strong>${claimFor(r)?(db.admin?btn('reviewMoney','待核銷','','pending small'):'<span class="tag">待核銷</span>'):!db.admin?'<span class="tag">'+(r.paid?'已收款':'待付款')+'</span>':btn('foodPaid:'+o.id+':'+i,r.paid?'已收款':'未收款',r.paid?'check':'',r.paid?'settled small':'pending small')}</div></div>
+ ${shares.map((r,i)=>`<div class="diner"><div class="split"><div class="inline">${avatar(r.name,i)}<b>${h(r.name)}</b></div><div class="inline"><strong>${cash(r.amount)}</strong>${claimFor(r)?(db.admin?btn('reviewMoney','待核銷','','pending small'):'<span class="tag">待核銷</span>'):r.amount===0?'<span class="tag">'+(r.paid?'已收款':'免收款')+'</span>':!db.admin?'<span class="tag">'+(r.paid?'已收款':'待付款')+'</span>':btn('foodPaid:'+o.id+':'+i,r.paid?'已收款':'未收款',r.paid?'check':'',r.paid?'settled small':'pending small')}</div></div>
  ${!r.paid&&!claimFor(r)?btn("foodLink:"+o.id+":"+i,linkTitle(o,r),"users","link connect"):""}${r.items.map(item=>`<div class="lineitem"><span>${h(item.label)} × ${item.qty} ${o.locked?'':ib('rename:'+o.id+':'+o.items.indexOf(item),'edit','變更點餐人')}</span><span>${cash(item.amount)}</span></div>`).join('')}<div class="lineitem"><span>共同費用與折抵</span><span>${cash(r.fee)}</span></div></div>`).join('')}
  <div class="split bottom">${btn('copybill:'+o.id,'複製這筆分帳','copy','link')}${ib('deleteOrder:'+o.id,'trash','刪除訂單')}</div></section>`
 }
@@ -260,7 +285,7 @@ function delivery(){
  `<div class="split datebar">${datePicker()}<div class="inline">${recent.length?`<select id="recent" aria-label="有訂單的日期"><option value="">查看其他訂單日</option>${opts(recent,'')}</select>`:''}</div></div>`+
  metrics([['外送單',list.length+' 筆'],['當日代收',cash(amt)],['已收款',cash(paid)],['待收款',cash(amt-paid)]])+
  `<div class="columns"><div class="elist">${list.map(orderPanel).join('')||empty('這天還沒有外送單。','food',btn('import','傳送 Uber Eats PDF','upload','primary'))}</div>
- <aside><section class="panel"><div class="split"><h3>每人合計</h3><span class="quiet">${rows.length} 組</span></div><p>僅計外送，不含入場費。依已連結會員合計，未連結或待核對的餐費各自列出。</p>${rows.map(r=>`<div class="split totalrow"><div><b>${h(r.name)}</b><small>${r.n} 筆 · ${r.total===r.paid?'已結清':'待收 '+cash(r.total-r.paid)}</small></div><strong>${cash(r.total)}</strong></div>`).join('')}
+ <aside><section class="panel"><div class="split"><h3>每人合計</h3><span class="quiet">${rows.length} 組</span></div><p>僅計外送，不含入場費。依已連結會員合計，未連結或待核對的餐費各自列出。</p>${rows.map(r=>`<div class="split totalrow"><div><b>${h(r.name)}</b><small>${r.n} 筆 · ${r.total===0?'免收款':r.total===r.paid?'已結清':'待收 '+cash(r.total-r.paid)}</small></div><strong>${cash(r.total)}</strong></div>`).join('')}
  ${list.length?btn('copyday','複製當日分帳','copy','primary wide')+(raw&&db.admin?btn('dayChat','在屋主私訊預覽','line','outline wide'):''):mode==='demo'&&db.admin?btn('sample','試用範例收據','receipt','outline wide'):btn('manual','手動補登','plus','outline wide')}</section>
  <div class="tip">${ic('info')}<p>餐點各付，外送費、服務費與折扣合併分攤。餘數按小數餘額由大到小分配，同額依明細順序。點「連結會員」後，該會員可查帳。若暱稱重複，請先修改點餐人。已收款時會鎖定分攤設定。</p></div></aside></div>`
 }
@@ -284,17 +309,18 @@ function aliases(){
 }
 function matchDiners(o){
  const rows=unlinkedDiners(o)
+ const similar=new Set(dinerLabelGroups(o.items).flat())
  const contacts=db.contacts.slice().sort((a,b)=>a.name.localeCompare(b.name,'zh-Hant'))
  const fields=rows.map(r=>{
    const matches=C.suggestedMembers(r.name,contacts)
    const saved=C.dinerAlias(db.dinerAliases,r.name),conflict=C.dinerAliasAmbiguous(db.dinerAliases,r.name)
-   const choice=conflict?'':saved?.member||(matches.length===1?matches[0].id:'')
-   const prompt=conflict?'已記住的配對有衝突，請核對編號':saved?'暫不連結':matches.length>1?'同名多人，請核對編號':matches.length?'暫不連結':'未找到同名會員，可手動選擇'
+   const choice=conflict||similar.has(r.name)?'':saved?.member||(matches.length===1?matches[0].id:'')
+   const prompt=similar.has(r.name)?'名稱格式相近，請先核對點餐人':conflict?'已記住的配對有衝突，請核對編號':saved?'暫不連結':matches.length>1?'同名多人，請核對編號':matches.length?'暫不連結':'未找到同名會員，可手動選擇'
    const options=contacts.map(m=>`<option value="${h(m.id)}" ${m.id===choice?'selected':''}>${h(m.name)} · ${C.ref(m.id)}</option>`).join('')
    return field(h(r.name)+' · '+cash(r.amount)+(saved?' · 已記住':''),`<select name="member" data-name="${h(r.name)}" data-amount="${r.amount}"><option value="">${prompt}</option>${options}</select>`)
  }).join('')
- show('對應會員',`<p>${h(o.shop)} · ${o.date} · 合計 ${cash(o.total)}</p>`+
- (contacts.length?`<form id="matchDiners" data-order="${o.id}"><p>優先帶入已記住的配對，其次預選唯一同名的會員。請核對姓名與編號，確認後餐費會列入對方的「我的帳單」。留空的餐費可稍後連結。</p>${fields}${rememberDiners}<button class="btn primary wide">確認會員對應</button></form>`:empty('訂單已儲存，等朋友加入會員後即可連結。','users'))+
+ show('對應會員',`<p>${h(o.shop)} · ${o.date} · 合計 ${cash(o.total)}</p>`+dinerLabelHint(o)+
+ (contacts.length?`<form id="matchDiners" data-order="${o.id}"><p>優先帶入已記住的配對，其次預選唯一同名的會員。請核對姓名與編號，確認後餐費會列入對方的「我的帳單」。留空的餐費可稍後連結。</p>${fields}${similar.size?rememberDiners.replace(' checked','')+'<p class="hint">名稱格式相近時，若不同人則不要記住同一名稱配對。</p>':rememberDiners}<button class="btn primary wide">確認會員對應</button></form>`:empty('訂單已儲存，等朋友加入會員後即可連結。','users'))+
  btn('close','稍後處理','','outline wide'),'matchDiners')
 }
 function linkTitle(o,r){
@@ -309,10 +335,11 @@ function linkForm(type,id,k){
  const selected=o?.links?.find(l=>l.name===name)?.member
  const candidates=o?C.suggestedMembers(name,db.contacts):db.contacts.filter(m=>m.name===name)
  const saved=o&&C.dinerAlias(db.dinerAliases,name),conflict=o&&C.dinerAliasAmbiguous(db.dinerAliases,name)
- const value=selected||(conflict?'':saved?.member||(candidates.length===1?candidates[0].id:''))
+ const similar=o&&dinerLabelGroups(o.items).some(group=>group.includes(name))
+ const value=selected||(conflict||similar?'':saved?.member||(candidates.length===1?candidates[0].id:''))
  const contacts=db.contacts.slice().sort((a,b)=>a.name.localeCompare(b.name,'zh-Hant'))
- show(type==='memberAdd'?'從會員名單加入':'連結會員',contacts.length?`<form id="linkForm" data-kind="${type}" data-id="${id}" data-k="${k||''}"><p>${o?'「'+h(name)+'」的 '+cash(r.amount)+' 餐費會顯示在所選會員的私人帳單。':p?'連結後，會員可查看及修改這筆報名。':'選擇會員代為報名。'}同名時請核對會員編號。</p>
- <span class="field linkfield">${field('會員',`<select name="member" ${selected?'':'required'}><option value="">${selected?'解除連結':conflict?'已記住的配對有衝突，請核對編號':'選擇會員'}</option>${contacts.map(m=>`<option value="${m.id}" ${m.id===value?'selected':''}>${h(m.name)} · ${C.ref(m.id)}</option>`).join('')}</select>`)}</span>${o?rememberDiners:''}<button class="btn primary wide">確認</button></form>`:empty('尚無會員，請先邀請朋友加入。','users'))
+ show(type==='memberAdd'?'從會員名單加入':'連結會員',contacts.length?`<form id="linkForm" data-kind="${type}" data-id="${id}" data-k="${k||''}"><p>${o?'「'+h(name)+'」的 '+cash(r.amount)+' 餐費會顯示在所選會員的私人帳單。':p?'連結後，會員可查看及修改這筆報名。':'選擇會員代為報名。'}同名時請核對會員編號。</p>${o?dinerLabelHint(o):''}
+ <span class="field linkfield">${field('會員',`<select name="member" ${selected?'':'required'}><option value="">${selected?'解除連結':conflict?'已記住的配對有衝突，請核對編號':'選擇會員'}</option>${contacts.map(m=>`<option value="${m.id}" ${m.id===value?'selected':''}>${h(m.name)} · ${C.ref(m.id)}</option>`).join('')}</select>`)}</span>${o?(similar?rememberDiners.replace(' checked','')+'<p class="hint">名稱格式相近時，若不同人則不要記住同一名稱配對。</p>':rememberDiners):''}<button class="btn primary wide">確認</button></form>`:empty('尚無會員，請先邀請朋友加入。','users'))
 }
 const sumOf=rows=>rows.reduce((n,r)=>n+r.amount,0)
 const billLine=r=>`${r.date} · ${r.kind}${r.count>1?' · 共 '+r.count+' 人':''}`
@@ -579,15 +606,31 @@ function whoLabel(){
 function arriveFields(p={}){
  return timeField('arrival','預計到達',p.arrival,true)+timeField('departure','預計離開',p.departure,true,true)+field('備註（選填，僅本人與活動管理者可見）',`<textarea name="memo" rows="2" maxlength="180" placeholder="例如：會晚到，請先開始。">${h(p.memo||'')}</textarea>`,'fullrow')
 }
-function detail(code){
+const attendanceBaseline=p=>({id:p.id,extra:p.extra||0,arrival:p.arrival||'',departure:p.departure||'',memo:p.memo||''})
+const attendanceConflict='報名資料已在其他裝置更新，請重新開啟活動確認最新資料。'
+function attendanceDraft(v){
+ return {count:v.count===undefined?null:Number(v.count),arrival:v.arrival||'',departure:v.departure||'',memo:v.memo||''}
+}
+function attendanceRecoveryNote(recovery){
+ if(!recovery)return ''
+ const d=recovery.draft,number=Number.isInteger(d.count)&&d.count>=1?d.count+' 人（含本人）':'未修改人數'
+ return `<div class="note" role="status"><b>${h(recovery.message)}</b><p>以下是剛才未送出的草稿，尚未寫入。請核對最新報名與費用後再決定是否送出。</p><p>人數：${h(number)} · 到達：${h(d.arrival||'依活動時間')} · 離開：${h(d.departure||'依活動時間')}<br>備註：${h(d.memo||'（無）')}</p></div>`
+}
+function detail(code,recovery=null){
  const e=event(code)
- if(!e||e.cancelled)return notice('找不到活動或已取消。')
+ if(!e||e.cancelled){
+   if(recovery)return show('活動已更新','<p>找不到活動或已取消，目前不能報名。</p>'+attendanceRecoveryNote(recovery),'detail:'+code)
+   return notice('找不到活動或已取消。')
+ }
  const mine=e.people.find(p=>p.mine),available=!e.closed&&['報名中','已額滿'].includes(status(e)),pendingWait=e.waitlist?.find(p=>p.mine),manage=e.manage
- const form=!db.admin&&!pendingWait&&(mine||available)?`<form id="guest" data-code="${code}" data-mode="${mine?'attend':'join'}" class="formgrid">${whoLabel()}
+ // Only an uncommitted new registration may retain its editable inputs on refresh.
+ // For an existing booking always display the latest values with the old draft separately.
+ const d=recovery?.draft,prefill=recovery?.prefill&&!mine&&!pendingWait&&available&&Number.isInteger(d?.count)&&d.count>=1&&d.count<=e.cap?{extra:d.count-1,arrival:d.arrival,departure:d.departure,memo:d.memo}:null
+ const form=!db.admin&&!pendingWait&&(mine||available)?`<form id="guest" data-code="${code}" data-mode="${mine?'attend':'join'}"${mine?' data-attendance-baseline="'+h(JSON.stringify(attendanceBaseline(mine)))+'"':''} class="formgrid">${whoLabel()}
  ${mine?`<div class="split fullrow"><b>${mine.free||!e.fee?'免收費':mine.paid?'已核銷':mine.waiting?'待核銷':'待付 '+cash(e.fee*C.party(mine))}</b>${!mine.free&&!mine.paid&&e.fee&&!mine.waiting?btn('claim:'+mine.id,'我已付款，申請核銷','wallet','link'):btn('page:5','查看帳單','','link')}</div>`:''}
  ${mine?.waiting&&status(e)!=='已結束'?'<p class="hint fullrow">目前已申請核銷，暫時不能取消報名或更改人數。若尚未付款或申請有誤，請先到「我的帳單」撤回核銷申請，再回到活動調整；若已付款請先聯絡屋主。</p>':''}
  ${mine?.paid&&status(e)!=='已結束'?'<p class="hint fullrow">收款已確認，如需取消報名或更改人數，請洽屋主處理。</p>':''}
- ${status(e)==='已結束'?'<p class="fullrow">本次活動已結束。</p>':partyFields(e,mine,!!(mine?.paid||mine?.waiting))+arriveFields(mine)+(mine?'<button class="btn primary fullrow">更新報名資料</button>':joinButtons(e))}</form>
+ ${status(e)==='已結束'?'<p class="fullrow">本次活動已結束。</p>':partyFields(e,mine||prefill||undefined,!!(mine?.paid||mine?.waiting))+arriveFields(mine||prefill||undefined)+(mine?'<button class="btn primary fullrow">更新報名資料</button>':joinButtons(e,prefill?C.party(prefill):1))}</form>
  ${mine&&!mine.paid&&!mine.waiting&&status(e)!=='已結束'?btn('leave:'+code,'取消報名','','link danger wide'):''}`:pendingWait?'':e.closed&&status(e)!=='已結束'?'<p>報名已截止，目前不開放報名或新增候補。</p>':status(e)==='已結束'?'<p>本次活動已結束。</p>':'<p>目前無法報名。</p>'
  const waitInfo=pendingWait?`<div class="note">已加入候補 · 第 ${e.waitPosition} 順位 · 共 ${C.party(pendingWait)} 人${e.closed&&status(e)!=='已結束'?' · 報名已截止，仍可取消候補':''} ${btn('leaveWaitlist:'+code,'取消候補','','link danger')}</div>`:''
  const waitManager=manage?`<div class="split divider"><h3>候補名單</h3><b>${e.waitCount||0} 組</b></div>${(e.waitlist||[]).map((p,i,list)=>{
@@ -600,7 +643,7 @@ function detail(code){
  ${manage?`<div class="inline tools">${btn('edit:'+code,'編輯','edit','outline small')}${db.admin?btn('share:'+code,OFFLINE?'複製本機活動':'分享活動','share','outline small'):''}${raw&&mode==='demo'?btn('askjoin:'+code,'模擬參加','line','outline small'):''}</div>`:''}
  <div class="split divider"><h3>${manage?'報名名單':mine?'已報名':'參加活動'}</h3><b>${C.seats(e)} / ${e.cap} 人</b></div>
  ${manage?`<form id="addperson" class="addperson" data-code="${code}">${input('name','','text','maxlength="24" required placeholder="輸入朋友的暱稱"')}<button class="btn primary">${ic('plus')}新增</button></form>${db.contacts.length?btn('memberAdd:'+code,'從會員名單加入','users','link'):''}${e.people.map(p=>payRow(e,p,true)).join('')||empty('還沒有人報名','users')}
- <div class="split bottom"><span>已收 ${cash(sums([e]).paid)} / ${cash(sums([e]).due)}</span>${btn('cancelEvent:'+code,'取消活動','','link danger')}</div>`:''}${!db.admin?form+waitInfo:''}${waitManager}`,'detail:'+code)
+ <div class="split bottom"><span>已收 ${cash(sums([e]).paid)} / ${cash(sums([e]).due)}</span>${btn('cancelEvent:'+code,'取消活動','','link danger')}</div>`:''}${attendanceRecoveryNote(recovery)}${!db.admin?form+waitInfo:''}${waitManager}`,'detail:'+code)
 }
 function account(){
  const me=db.me
@@ -651,9 +694,9 @@ function share(code){
  const value=(e?C.info(e)+'\n'+(e.note||'')+'\n':'')+(online?location.origin+'/#invite='+db.invite+(e?'&event='+code:'')+(!HOSTED||db.lineChat?'\n\n加入官方帳號後，私訊傳送以下指令\n加入 '+db.invite:''):e?(OFFLINE?'請在模擬私訊輸入':'請私訊助手')+'「參加 '+code+'」，如有同行者可用「參加 '+code+' +2」。':'')
  show(OFFLINE?'複製本機活動':'邀請朋友',`<p>${OFFLINE?'目前僅可複製試用活動內容；這不是正式報名邀請，資料不會同步。':online?'持有邀請連結即可加入。請只交給信任的朋友。':'目前可複製活動內容，並在模擬私訊試跑。'}</p><textarea rows="7" readonly id="sharetext">${h(OFFLINE?'本機試用資料，非正式報名邀請。\n'+value:value)}</textarea>${btn('copytext','複製內容','copy','primary wide')}${e&&raw&&mode==='demo'?btn('askjoin:'+code,'用朋友身分體驗','line','outline wide'):''}`)
 }
-function joinButtons(e){
+function joinButtons(e,count=1){
  const left=e.cap-C.seats(e)
- return `<button class="btn primary fullrow" data-seats="${left}" ${left?'':'disabled'}>${left?'確認參加':'已額滿'}</button><button name="wait" class="btn outline fullrow">加入候補</button>`
+ return `<button class="btn primary fullrow" data-seats="${left}" ${left>=count?'':'disabled'}>${!left?'已額滿':count>left?'僅剩 '+left+' 席，可加入候補':'確認參加'}</button><button name="wait" class="btn outline fullrow">加入候補</button>`
 }
 function partyFields(e,p={},locked=false){
  const n=C.party(p),fee=p.free?0:e.fee
@@ -668,7 +711,7 @@ function partyFields(e,p={},locked=false){
 }
 function syncParty(el,step=0){
  const box=el.closest('.partyBox'),max=Number(el.max)
- if(step&&!el.disabled)el.value=Math.min(max,Math.max(1,Math.round(Number(el.value)||1)+step))
+ if(step&&!el.disabled){const n=Number(el.value);el.value=el.value===''||!Number.isFinite(n)?1:Math.min(max,Math.max(1,Math.round(n)+step))}
  const n=Number(el.value),valid=Number.isInteger(n)&&n>=1&&n<=max
  box.querySelector('[data-step="-1"]').disabled=el.disabled||n<=1
  box.querySelector('[data-step="1"]').disabled=el.disabled||n>=max
@@ -769,12 +812,15 @@ async function ingest(file,text=''){
     else{
       const data=await request(file,true)
       const o=data.order
+      if(!confirmDinerLabels(o,undefined,'若為同一人，取消後可改用明細文字或手動新增修正名稱。'))return
       const id=await update({type:'manual',order:o,fromPDF:true})
       return finish(id)
     }
    }
    // The full text also holds the address and card, so the production site sends only the parsed order.
-   const id=await update(HOSTED?{type:'manual',order:C.R.parse(text),fromPDF:true}:{type:'receipt',text})
+   const parsed=C.R.parse(text)
+   if(!confirmDinerLabels(parsed,undefined,'若為同一人，取消後可改用明細文字或手動新增修正名稱。'))return
+   const id=await update(HOSTED?{type:'manual',order:parsed,fromPDF:true}:{type:'receipt',text})
    finish(id)
  }catch(e){
    const why=/[\u3400-\u9fff]/.test(e.message)?e.message:'無法讀取這份 PDF。請確認檔案可開啟、含有文字且未加密。'
@@ -911,6 +957,7 @@ async function action(act,el){
   if(!db.admin)throw Error('只有大師玩家可確認外送收款。')
   const o=order(id),r=o&&C.shares(o)[+k]
   if(!r)throw Error('找不到這筆餐費，請重新整理。')
+  if(r.amount===0){notice('此筆餐費為零元，免收款。');break}
   const verb=r.paid?'改回未收款':'標記已收款'
   const diner=dinerIdentity(o,r).name
   if(confirm(verb+'？\n'+diner+'\n'+o.date+' · '+o.shop+' · 外送費 '+cash(r.amount)+'\n只變更這張訂單的「'+r.name+'」收款狀態，不影響入場費。'))await update({type:'foodPaid',orderId:id,name:r.name,on:!r.paid})
@@ -929,6 +976,7 @@ async function submit(form,submitter){
  switch(form.getAttribute('id')){
  case 'matchDiners':{
   const assignments=[...form.querySelectorAll('select')].filter(el=>el.value).map(el=>({name:el.dataset.name,amount:+el.dataset.amount,member:el.value}))
+  if(assignments.length&&!confirmDinerLabels(order(form.dataset.order),assignments.map(a=>a.name)))return
   if(assignments.length)await update({type:'linkDiners',orderId:form.dataset.order,assignments,remember:!!v.remember})
   close();notice(assignments.length?'已連結 '+assignments.length+' 筆餐費。':'已保留訂單，尚未連結會員。');break
  }
@@ -941,7 +989,30 @@ async function submit(form,submitter){
  case 'addperson':await update({type:'add',code,name:v.name});detail(code);$('#addperson input')?.focus();break
  case 'guest':{
    const type=submitter?.name==='wait'?'waitlist':form.dataset.mode
-   await update({type,code,arrival:v.arrival,departure:v.departure,memo:v.memo,extra:v.count===undefined?undefined:Number(v.count)-1})
+   const draft=attendanceDraft(v)
+   let baseline
+   if(type==='attend'){
+     try{baseline=JSON.parse(form.dataset.attendanceBaseline||'null')}catch{}
+     if(!baseline?.id)throw Error('請重新開啟活動確認最新報名資料。')
+   }
+   try{
+     await update({type,code,arrival:draft.arrival,departure:draft.departure,memo:draft.memo,extra:draft.count===null?undefined:draft.count-1,...(baseline?{attendanceBaseline:baseline}:{})})
+   }catch(e){
+     // Only known rejected mutations may trigger a read. Never retry an uncertain write.
+     const message=String(e.message||''),capacity=/^(這場活動(已額滿|已截止|已結束)，目前無法報名。|只剩 \d+ 個名額，請減少同行人數。|名額不足，請減少同行人數。|活動已截止或結束。)$/.test(message)
+     const changed=message===attendanceConflict
+     if((e.status===undefined||e.status===400)&&(changed||capacity)){
+       const current=db
+       try{
+         if(raw)restore()
+         else{const latest=await request({type:'load'});if(db!==current)return;db=live=latest;if(HOSTED)setNetworkStale(false)}
+       }catch(readError){if(db!==current)return;throw Error('未能讀取最新報名狀態。原草稿仍保留，請確認網路後重新開啟活動，再核對是否送出。')}
+       render()
+       detail(code,{draft,prefill:capacity&&type==='join',message:changed?'其他裝置的報名資料已更新。以下已載入最新資料，請重新核對。':'活動名額或報名狀態已更新，請確認最新狀態。'})
+       break
+     }
+     throw e
+   }
    detail(code);notice(type==='waitlist'?'已加入候補。':type==='join'?'已完成報名。':'已更新報名資料。');break
  }
  case 'claimForm':await update({type:'claim',ref:v.ref,amount:+v.amount,method:v.method,memo:v.memo});goto(5);notice('已送出，等候核銷。');break
@@ -958,7 +1029,7 @@ async function submit(form,submitter){
  case 'ratioForm':await update({type:'ratios',month:focus.slice(0,7),ratios:data.getAll('pct').map(Number)});close();notice('已更新本月預算。');break
  case 'linkForm':{
    const {kind,id,k}=form.dataset
-   if(kind==='foodLink'){const name=C.shares(order(id))[+k].name;await update({type:'linkFood',orderId:id,name,member:v.member,remember:!!v.remember});close();notice(v.member?'帳單已連結會員。':'已解除連結。')}
+   if(kind==='foodLink'){const o=order(id),name=C.shares(o)[+k].name;if(v.member&&!confirmDinerLabels(o,[name]))return;await update({type:'linkFood',orderId:id,name,member:v.member,remember:!!v.remember});close();notice(v.member?'帳單已連結會員。':'已解除連結。')}
    else{await update({type:kind==='memberAdd'?'add':'linkSeat',code:id,person:k,member:v.member});detail(id)}
    break
  }
@@ -969,6 +1040,7 @@ async function submit(form,submitter){
  case 'manual':{
   const items=data.getAll('diner').map((name,i)=>({name,label:data.getAll('label')[i],qty:1,amount:Math.round(100*data.getAll('amount')[i])}))
   const payload={type:'manual',order:{shop:v.shop,date:v.date,clock:v.clock,items,fees:[{label:'共同費用',amount:Math.round(100*v.fees)},{label:'折抵',amount:-Math.round(100*v.discount)}].filter(f=>f.amount)}}
+  if(!confirmDinerLabels(payload.order))return
   let id
   try{id=await update(payload)}
   catch(e){

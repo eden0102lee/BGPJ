@@ -581,6 +581,13 @@ function tableDay(){
     }
     if(a.type==='attend'||a.type==='leave'){
       const e=eventBy(s,a.code),p=e.people.find(x=>x.user===user)
+      // The optional snapshot belongs to the form that was opened, not a later
+      // refresh. Compare it to the current seat inside the existing transaction.
+      // Old clients and LINE actions omit it and retain their existing behavior.
+      if(a.type==='attend'&&Object.hasOwn(a,'attendanceBaseline')){
+        const b=a.attendanceBaseline
+        if(!p||!b||b.id!==p.id||b.extra!==(p.extra||0)||b.arrival!==(p.arrival||'')||b.departure!==(p.departure||'')||b.memo!==(p.memo||''))fail('報名資料已在其他裝置更新，請重新開啟活動確認最新資料。')
+      }
       if(!p)fail('你沒有報名這一場。')
       if(status(e)==='已結束')fail('活動已結束，請洽屋主。')
       if(a.type==='attend'){
@@ -863,11 +870,21 @@ function tableDay(){
       return dispatch({type:'attend',code:n,extra:Number(tail),arrival:p.arrival,departure:p.departure,memo:p.memo})
     }
     if(['報名','參加','+1','備註','到離'].includes(cmd)){
-      const totalParty=tail.match(/^(\d+)人(?: |$)/)
-      if(['報名','參加','+1'].includes(cmd)&&(!totalParty&&/^\d+(?: |$)/.test(tail)||totalParty&&Number(totalParty[1])<1))fail('請明確指定總參加人數，例如「參加 '+n+' 3人」（含本人），或「參加 '+n+' +2」（額外同行）。')
+      const registering=['報名','參加','+1'].includes(cmd)
+      const totalParty=registering&&tail.match(/^(\d+) *人(?: |$)/)
       const companions=tail.match(/^\+(\d+)(?: |$)/)
-      const note=companions?tail.slice(companions[0].length):totalParty&&['報名','參加','+1'].includes(cmd)?tail.slice(totalParty[0].length):tail
+      const note=companions?tail.slice(companions[0].length):totalParty?tail.slice(totalParty[0].length):tail
       const extra=note.match(/^(\d\d:\d\d|-) (\d\d:\d\d|-)(?: (.*))?$/)
+      if(registering){
+        // Count-like tokens at the argument boundary are not free-text memos.
+        // Permit ordinary prose (or an explicit 備註 prefix), never silently infer a count.
+        const countLike=/^(?:[+\-−]?\s*\d+(?:[.,]\d+)?(?:e[+\-]?\d+)?(?: *(?:個人|人|位|名))?|[零〇一二兩两三四五六七八九十百千萬万]+ *(?:個人|人|位|名))(?: |$|(?=[,+−-]))/i
+        const partyHint='請明確指定總參加人數（只選一種格式），例如「參加 '+n+' 3人」（含本人），或「參加 '+n+' +2」（額外同行）。若要寫備註，請加上「備註」。'
+        if(totalParty&&Number(totalParty[1])<1||!totalParty&&!companions&&countLike.test(tail)||note!==tail&&!extra&&(countLike.test(note)||/^[+−-]\s*\d/.test(note)))fail(partyHint)
+        // A time-shaped argument must match the documented two-time grammar; otherwise
+        // reject it before signup rather than recording the intended time as a memo.
+        if(!extra&&/^(?:\d{1,2}:\d|-(?: |$))/.test(note))fail('請輸入兩個到離時間，例如「參加 '+n+' 3人 19:00 21:00」。若要寫備註，請加上「備註」。')
+      }
       const data=extra?{arrival:extra[1]==='-'?'':extra[1],departure:extra[2]==='-'?'':midnight(extra[2]),memo:extra[3]||''}:{memo:note}
       if(cmd==='備註'||cmd==='到離'){
         if(!extra&&cmd==='到離')fail('請輸入「到離 編號 19:10 21:50 備註」。')
