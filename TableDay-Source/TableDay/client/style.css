@@ -206,7 +206,7 @@ html{scrollbar-gutter:stable}
 .dlhead h2{font-size:1.25rem;margin-bottom:5px}
 .dlhead p{font-size:.94rem;margin-bottom:3px}
 .note{font-size:.935rem;margin:15px 0;padding:12px;background:#f5f7f4;border-radius:10px}
-.tools{flex-wrap:wrap;gap:8px}
+.tools{flex-wrap:wrap;gap:8px;margin-top:14px}
 .addperson{margin-bottom:12px}
 .issue{background:#fff0eb;color:#983e2d;border-radius:12px;padding:12px 15px;margin-bottom:15px;font-size:.95rem}
 .itemrow{gap:6px;margin:9px 0}
@@ -283,7 +283,7 @@ main{padding-top:19px}footer{padding-bottom:82px;font-size:.78rem}
 nav{gap:clamp(10px,1.25vw,21px)}
 .tab{font-size:.96rem;gap:6px}
 .tab sup{background:#ffe6a6;min-width:21px;font-size:.82rem;color:#754310;border-radius:18px;padding:2px 5px;line-height:1.25}
-.account span{max-width:96px;text-overflow:ellipsis;overflow:hidden}
+.account span{max-width:12em;text-overflow:ellipsis;overflow:hidden}
 .trialbar{background:#eaf3ec;border-bottom:1px solid #dce9de}
 .trialbar>.wrap{min-height:49px;gap:8px}
 .trialbar b{font-size:.86rem;color:#1e6c51}
@@ -377,7 +377,7 @@ nav{gap:clamp(10px,1.25vw,21px)}
 }
 @media(max-width:785px){
  .bar .linebtn:after{display:none}.bar .linebtn span{display:inline}.bar .linebtn{font-size:.85rem}
- .bar .account span{display:inline;font-size:.82rem;max-width:72px}
+ .bar .account span{display:inline;font-size:.82rem;max-width:9em}
  .tab{gap:4px;font-size:.81rem;min-width:0;padding-inline:1px}.tab svg{width:20px}
  nav{gap:0}.tab sup{font-size:.75rem;position:absolute;top:-1px;right:calc(50% - 25px);padding:1px 5px;min-width:17px}
  .brand small{font-size:.75rem}
